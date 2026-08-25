@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Runtime / Generated
+state.json
+missing.csv
+results.csv
+downloads/
+logs/
+*.log
+
+# Unused modules (unresolved refactor)
+src/
+tests/
+.pytest_cache/
+
+# Environment
+.env
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+Thumbs.db
+.DS_Store

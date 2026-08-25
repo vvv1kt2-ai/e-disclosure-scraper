@@ -1,0 +1,64 @@
+# E-Disclosure Monitor Configuration
+
+# Пути
+paths:
+  urls_file: "urls.csv"
+  downloads_dir: "downloads"
+  state_file: "state.json"
+  results_file: "results.csv"
+  missing_file: "missing.csv"
+  unpack_log: "logs/unpack.log"
+
+# Периоды отчётов (3=квартальные, 6=полугодовые, 9=9мес, 12=годовые)
+# Оставьте пустым [] для скачивания всех периодов
+report_periods: []
+
+# Распаковка архивов
+unpack:
+  pick_strategy: "largest"    # largest = самый большой PDF, first = первый попавшийся
+  delete_archive: true        # удалять ZIP/RAR после распаковки
+  delete_others: true         # удалять файлы кроме главного PDF (пояснения, аудит)
+
+# Парсинг
+parsing:
+  timeouts:
+    goto: 90000
+    table_load: 15000
+    captcha_wait: 120000
+    network_idle: 30000
+  max_captcha_attempts: 3
+  page_load_delay: 5
+  scroll_pause: 2
+
+# Скачивание файлов
+download:
+  max_filename_length: 200
+  retries: 3
+  retry_backoff: 2.0
+  timeout: 60.0
+
+# Задержки между запросами (секунды)
+delays:
+  min: 10
+  max: 30
+  after_captcha: 5
+
+# Браузер
+browser:
+  headless: false
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+  viewport:
+    width: 1366
+    height: 768
+  locale: "ru-RU"
+  timezone_id: "Europe/Moscow"
+
+# Сайт
+site:
+  captcha_keywords:
+    - "xpvnsulc"
+    - "captcha"
+
+# Логирование
+logging:
+  level: "INFO"
