@@ -6,7 +6,7 @@ unpack.py — Распаковка архивов e-disclosure.ru.
 2. Распаковывает
 3. Выбирает самый большой .pdf (считается отчётом)
 4. Переименовывает: {Компания}_{период}_{год}.pdf
-5. Удаляет архив и лишние файлы
+5. Удаляет архив
 6. Логирует результат
 """
 
@@ -15,10 +15,8 @@ import re
 import shutil
 import subprocess
 import zipfile
-import rarfile
 from pathlib import Path
 from datetime import datetime
-
 
 # Путь к 7-Zip (ищем автоматически)
 SEVEN_ZIP_PATHS = [
@@ -26,31 +24,28 @@ SEVEN_ZIP_PATHS = [
     r"C:\Program Files (x86)\7-Zip\7z.exe",
 ]
 
+
 def _find_7zip() -> str | None:
     """Ищет 7z.exe на системе."""
     for p in SEVEN_ZIP_PATHS:
         if os.path.exists(p):
             return p
-    # Пробуем через PATH
     try:
         subprocess.run(["7z", "--help"], capture_output=True, timeout=5)
         return "7z"
-    except Exception:
+    except (FileNotFoundError, subprocess.TimeoutExpired):
         pass
     return None
 
 
-def parse_archive_name(filename: str) -> dict:
+def parse_archive_name(filename: str) -> dict[str, str]:
     """
     Извлекает компанию, период и год из имени архива.
 
     Примеры:
-      "СПМК_6мес_2026.zip" → {company: "СПМК", period: "6мес", year: "2026"}
-      "СПМК_год_2025.zip"  → {company: "СПМК", period: "год", year: "2025"}
+      "СПМК_6мес_2026.zip" -> {"company": "СПМК", "period": "6мес", "year": "2026"}
     """
-    name = Path(filename).stem  # убираем .zip/.rar
-
-    # Паттерн: {company}_{period}_{year}
+    name = Path(filename).stem
     match = re.match(r"^(.+)_(3мес|6мес|9мес|год)_(\d{4})$", name)
     if match:
         return {
@@ -58,13 +53,7 @@ def parse_archive_name(filename: str) -> dict:
             "period": match.group(2),
             "year": match.group(3),
         }
-
-    # Fallback: не смогли распарсить — используем имя как есть
-    return {
-        "company": name,
-        "period": "unknown",
-        "year": "unknown",
-    }
+    return {"company": name, "period": "unknown", "year": "unknown"}
 
 
 def pick_largest_pdf(files: list[Path]) -> Path | None:
@@ -76,13 +65,12 @@ def pick_largest_pdf(files: list[Path]) -> Path | None:
 
 
 def extract_zip(archive_path: Path, dest: Path) -> list[Path]:
-    """Распаковывает zip-архив, возвращает список извлечённых файлов."""
+    """Распаковывает zip-архив."""
     extracted = []
     with zipfile.ZipFile(archive_path, "r") as zf:
         for info in zf.infolist():
             if info.is_dir():
                 continue
-            # Извлекаем во временную папку (с учётом подпапок)
             target = dest / info.filename
             target.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(info) as src, open(target, "wb") as dst:
@@ -92,18 +80,13 @@ def extract_zip(archive_path: Path, dest: Path) -> list[Path]:
 
 
 def extract_rar(archive_path: Path, dest: Path) -> list[Path]:
-    """
-    Распаковывает rar-архив через 7-Zip.
-    Возвращает список извлечённых файлов.
-    """
+    """Распаковывает rar-архив через 7-Zip."""
     seven_zip = _find_7zip()
     if not seven_zip:
         raise RuntimeError(
-            "7-Zip не найден. Установите 7-Zip: https://7-zip.org/\n"
-            "Или распакуйте .rar вручную."
+            "7-Zip не найден. Установите 7-Zip: https://7-zip.org/"
         )
 
-    # Распаковка через 7z
     result = subprocess.run(
         [seven_zip, "x", str(archive_path), f"-o{dest}", "-y"],
         capture_output=True,
@@ -114,9 +97,7 @@ def extract_rar(archive_path: Path, dest: Path) -> list[Path]:
     if result.returncode != 0:
         raise RuntimeError(f"7-Zip ошибка: {result.stderr.strip() or result.stdout.strip()}")
 
-    # Собираем список извлечённых файлов
-    extracted = [f for f in dest.rglob("*") if f.is_file()]
-    return extracted
+    return [f for f in dest.rglob("*") if f.is_file()]
 
 
 def unpack_archive(
@@ -124,21 +105,14 @@ def unpack_archive(
     downloads_dir: Path,
     pick_strategy: str = "largest",
     delete_archive: bool = True,
-    delete_others: bool = True,
     log_file: Path | None = None,
 ) -> dict:
     """
     Распаковывает один архив и переименовывает файлы.
 
-    Возвращает dict:
-      {
-        "archive": "СПМК_6мес_2026.zip",
-        "extracted": ["СПМК_6мес_2026.pdf"],
-        "skipped": ["Пояснительная записка.pdf", "sign.p7s"],
-        "status": "ok" | "error"
-      }
+    Возвращает dict со статусом, извлечёнными и отброшенными файлами.
     """
-    result = {
+    result: dict = {
         "archive": archive_path.name,
         "extracted": [],
         "skipped": [],
@@ -147,15 +121,12 @@ def unpack_archive(
     }
 
     meta = parse_archive_name(archive_path.name)
-    log_lines = []
-    log_lines.append(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {archive_path.name}")
+    log_lines: list[str] = [f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {archive_path.name}"]
 
-    # Создаём временную папку для распаковки
     tmp_dir = downloads_dir / "_tmp_unpack"
     tmp_dir.mkdir(exist_ok=True)
 
     try:
-        # Распаковка
         ext = archive_path.suffix.lower()
         if ext == ".zip":
             extracted_files = extract_zip(archive_path, tmp_dir)
@@ -163,11 +134,9 @@ def unpack_archive(
             try:
                 extracted_files = extract_rar(archive_path, tmp_dir)
             except RuntimeError as e:
-                # RAR не поддерживается — оставляем архив как есть
                 result["status"] = "skipped"
                 result["error"] = str(e)
                 log_lines.append(f"  [skip] RAR не распакован: {e}")
-                log_lines.append(f"  Файл оставлен: {archive_path.name}")
                 _write_log(log_file, log_lines)
                 return result
         else:
@@ -183,17 +152,12 @@ def unpack_archive(
         sign_exts = {".p7s", ".sig", ".pkcs7", ".der", ".cer"}
         pdfs = [f for f in extracted_files if f.suffix.lower() == ".pdf"]
         signatures = [f for f in extracted_files if f.suffix.lower() in sign_exts]
-        others = [
-            f for f in extracted_files
-            if f not in pdfs and f not in signatures
-        ]
+        others = [f for f in extracted_files if f not in pdfs and f not in signatures]
 
-        # Логируем отброшенные подписи
         for sig in signatures:
             result["skipped"].append(sig.name)
             log_lines.append(f"  [skip] Подпись: {sig.name}")
 
-        # Логируем остальные непdf-файлы
         for other in others:
             result["skipped"].append(other.name)
             log_lines.append(f"  [skip] Не PDF: {other.name}")
@@ -205,12 +169,7 @@ def unpack_archive(
             _write_log(log_file, log_lines)
             return result
 
-        # Выбираем нужный PDF
-        if pick_strategy == "largest":
-            chosen = pick_largest_pdf(pdfs)
-        else:
-            chosen = pdfs[0] if pdfs else None
-
+        chosen = pick_largest_pdf(pdfs) if pick_strategy == "largest" else (pdfs[0] if pdfs else None)
         if not chosen:
             result["status"] = "error"
             result["error"] = "Не удалось выбрать PDF"
@@ -222,7 +181,6 @@ def unpack_archive(
         target_name = f"{meta['company']}_{meta['period']}_{meta['year']}.pdf"
         target_path = downloads_dir / target_name
 
-        # Если файл уже есть — добавляем индекс
         if target_path.exists():
             for i in range(2, 100):
                 indexed_name = f"{meta['company']}_{meta['period']}_{meta['year']}_{i}.pdf"
@@ -234,24 +192,21 @@ def unpack_archive(
         result["extracted"].append(target_name)
         log_lines.append(f"  [OK] {target_name} ({target_path.stat().st_size / 1024:.0f} КБ)")
 
-        # Логируем отброшенные PDF
         for pdf in pdfs:
             if pdf != chosen:
                 result["skipped"].append(pdf.name)
                 log_lines.append(f"  [skip] PDF (не выбран): {pdf.name}")
 
-        # Удаляем архив
         if delete_archive:
             archive_path.unlink()
             log_lines.append(f"  [del] Архив удалён: {archive_path.name}")
 
-    except Exception as e:
+    except (OSError, shutil.Error) as e:
         result["status"] = "error"
         result["error"] = str(e)
         log_lines.append(f"  ОШИБКА: {e}")
 
     finally:
-        # Очищаем временную папку
         if tmp_dir.exists():
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -259,7 +214,7 @@ def unpack_archive(
     return result
 
 
-def _write_log(log_file: Path | None, lines: list[str]):
+def _write_log(log_file: Path | None, lines: list[str]) -> None:
     """Дописывает строки в лог-файл."""
     if log_file is None:
         return
@@ -272,14 +227,9 @@ def unpack_all(
     downloads_dir: str = "downloads",
     pick_strategy: str = "largest",
     delete_archive: bool = True,
-    delete_others: bool = True,
     log_file: str = "logs/unpack.log",
 ) -> list[dict]:
-    """
-    Распаковывает все архивы в папке downloads/.
-
-    Возвращает список результатов.
-    """
+    """Распаковывает все архивы в папке downloads/."""
     dl_dir = Path(downloads_dir)
     log_path = Path(log_file)
 
@@ -287,10 +237,10 @@ def unpack_all(
         print(f"Папка {downloads_dir} не найдена")
         return []
 
-    # Ищем архивы
-    archives = list(dl_dir.glob("*.zip")) + list(dl_dir.glob("*.rar"))
-    # Исключаем временные файлы
-    archives = [a for a in archives if not a.name.startswith("_")]
+    archives = sorted(
+        [a for a in dl_dir.glob("*.zip") if not a.name.startswith("_")]
+        + [a for a in dl_dir.glob("*.rar") if not a.name.startswith("_")]
+    )
 
     if not archives:
         print("Архивы не найдены")
@@ -298,25 +248,22 @@ def unpack_all(
 
     print(f"Найдено архивов: {len(archives)}")
 
-    results = []
-    for archive in sorted(archives):
+    results: list[dict] = []
+    for archive in archives:
         print(f"\nРаспаковка: {archive.name}")
         result = unpack_archive(
             archive_path=archive,
             downloads_dir=dl_dir,
             pick_strategy=pick_strategy,
             delete_archive=delete_archive,
-            delete_others=delete_others,
             log_file=log_path,
         )
         results.append(result)
 
         status = "[OK]" if result["status"] == "ok" else "[skip]" if result["status"] == "skipped" else "[!]"
         extracted = ", ".join(result["extracted"]) if result["extracted"] else "нет"
-        skipped = len(result["skipped"])
-        print(f"  {status} Извлечено: {extracted} | Отброшено: {skipped}")
+        print(f"  {status} Извлечено: {extracted} | Отброшено: {len(result['skipped'])}")
 
-    # Итоговая статистика
     ok = sum(1 for r in results if r["status"] == "ok")
     errors = sum(1 for r in results if r["status"] == "error")
     skipped = sum(1 for r in results if r["status"] == "skipped")

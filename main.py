@@ -21,11 +21,12 @@ e-disclosure.ru Scraper — точка входа.
 """
 
 import argparse
+import sys
 
 from scraper import DisclosureScraper
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description="e-disclosure.ru scraper")
 
     # Двухфазный режим
@@ -55,7 +56,15 @@ def main():
                         help="Путь к конфигу")
 
     args = parser.parse_args()
-    scraper = DisclosureScraper(config_path=args.config)
+
+    try:
+        scraper = DisclosureScraper(config_path=args.config)
+    except FileNotFoundError:
+        print(f"ОШИБКА: Файл конфигурации '{args.config}' не найден")
+        sys.exit(1)
+    except Exception as e:
+        print(f"ОШИБКА: Не удалось загрузить конфигурацию: {e}")
+        sys.exit(1)
 
     # ── Dry run ──────────────────────────────────────────────────────
     if args.dry_run:

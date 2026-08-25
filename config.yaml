@@ -1,4 +1,5 @@
 # E-Disclosure Monitor Configuration
+# Все таймауты в СЕКУНДАХ
 
 # Пути
 paths:
@@ -9,33 +10,28 @@ paths:
   missing_file: "missing.csv"
   unpack_log: "logs/unpack.log"
 
-# Периоды отчётов (3=квартальные, 6=полугодовые, 9=9мес, 12=годовые)
-# Оставьте пустым [] для скачивания всех периодов
-report_periods: []
-
 # Распаковка архивов
 unpack:
   pick_strategy: "largest"    # largest = самый большой PDF, first = первый попавшийся
   delete_archive: true        # удалять ZIP/RAR после распаковки
-  delete_others: true         # удалять файлы кроме главного PDF (пояснения, аудит)
 
-# Парсинг
+# Парсинг (таймауты в секундах)
 parsing:
   timeouts:
-    goto: 90000
-    table_load: 15000
-    captcha_wait: 120000
-    network_idle: 30000
-  max_captcha_attempts: 3
-  page_load_delay: 5
-  scroll_pause: 2
+    goto: 90                  # таймаут перехода на страницу (сек)
+    table_load: 15            # таймаут ожидания таблицы (сек)
+    captcha_wait: 120         # таймаут ожидания капчи (сек)
+    network_idle: 30          # таймаут networkidle (сек)
+  max_table_attempts: 5       # макс. попыток найти таблицу
+  page_load_delay: 5          # задержка после загрузки страницы (сек)
+  scroll_pause: 2             # задержка после прокрутки (сек)
 
 # Скачивание файлов
 download:
   max_filename_length: 200
   retries: 3
-  retry_backoff: 2.0
-  timeout: 60.0
+  retry_backoff: 2.0          # exponential backoff (сек)
+  timeout: 60                 # таймаут скачивания файла (сек)
 
 # Задержки между запросами (секунды)
 delays:
@@ -58,7 +54,3 @@ site:
   captcha_keywords:
     - "xpvnsulc"
     - "captcha"
-
-# Логирование
-logging:
-  level: "INFO"

@@ -6,6 +6,7 @@ e-disclosure.ru Scraper — двухфазное скачивание отчёт
 """
 
 import csv
+import datetime
 import json
 import os
 import random
@@ -16,16 +17,18 @@ from urllib.parse import urlparse
 
 import yaml
 from bs4 import BeautifulSoup
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Page, Playwright, sync_playwright
 
 
 # Период → ключевые слова для поиска в тексте
-PERIOD_KEYWORDS = {
+PERIOD_KEYWORDS: dict[int, list[str]] = {
     3: ["3 мес", "3 меж", "3 кв"],
     6: ["6 мес", "6 меж", "полугод"],
     9: ["9 мес", "9 меж"],
     12: ["12 мес", "годов", "за год"],
 }
+
+PERIOD_SHORT: dict[int, str] = {3: "3мес", 6: "6мес", 9: "9мес", 12: "год"}
 
 
 class DisclosureScraper:
@@ -34,11 +37,23 @@ class DisclosureScraper:
     def __init__(self, config_path: str = "config.yaml"):
         with open(config_path, "r", encoding="utf-8") as f:
             self.config = yaml.safe_load(f)
-        self.paths = self.config["paths"]
-        self.delays = self.config["delays"]
-        self.state = self._load_state()
+        self.paths: dict = self.config["paths"]
+        self.delays: dict = self.config["delays"]
+        self.state: dict = self._load_state()
         self.downloads_dir = Path(self.paths["downloads_dir"])
         self.downloads_dir.mkdir(exist_ok=True)
+
+    # ── Config helpers ───────────────────────────────────────────────
+
+    def _cfg(self, *keys: str, default=None):
+        """Получает значение из вложенного конфига по цепочке ключей."""
+        obj = self.config
+        for key in keys:
+            if isinstance(obj, dict):
+                obj = obj.get(key, default)
+            else:
+                return default
+        return obj
 
     # ── State ────────────────────────────────────────────────────────
 
@@ -49,7 +64,7 @@ class DisclosureScraper:
                 return json.load(f)
         return {"downloaded": {}, "last_run": None}
 
-    def _save_state(self):
+    def _save_state(self) -> None:
         with open(self.paths["state_file"], "w", encoding="utf-8") as f:
             json.dump(self.state, f, ensure_ascii=False, indent=2)
 
@@ -77,7 +92,7 @@ class DisclosureScraper:
         all_urls = self.load_urls()
         all_names = {u["name"]: u for u in all_urls}
 
-        missing_names = set()
+        missing_names: set[str] = set()
         with open(missing_file, "r", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
             for row in reader:
@@ -90,16 +105,16 @@ class DisclosureScraper:
 
     # ── Browser ──────────────────────────────────────────────────────
 
-    def _create_browser(self, playwright):
-        browser = playwright.chromium.launch(
-            headless=self.config["browser"]["headless"],
+    def _create_browser(self, pw: Playwright) -> tuple:
+        browser = pw.chromium.launch(
+            headless=self._cfg("browser", "headless", default=False),
             args=["--disable-blink-features=AutomationControlled"],
         )
         context = browser.new_context(
-            user_agent=self.config["browser"]["user_agent"],
-            viewport=self.config["browser"]["viewport"],
-            locale=self.config["browser"]["locale"],
-            timezone_id=self.config["browser"]["timezone_id"],
+            user_agent=self._cfg("browser", "user_agent"),
+            viewport=self._cfg("browser", "viewport"),
+            locale=self._cfg("browser", "locale"),
+            timezone_id=self._cfg("browser", "timezone_id"),
         )
         page = context.new_page()
         page.add_init_script("""
@@ -109,56 +124,51 @@ class DisclosureScraper:
 
     # ── Captcha ──────────────────────────────────────────────────────
 
-    def _has_captcha(self, page) -> bool:
-        url = page.url
-        keywords = self.config["site"]["captcha_keywords"]
-        return any(kw in url.lower() for kw in keywords)
+    def _has_captcha(self, page: Page) -> bool:
+        keywords: list[str] = self._cfg("site", "captcha_keywords", default=[])
+        return any(kw in page.url.lower() for kw in keywords)
 
-    def _page_has_content(self, page) -> bool:
+    def _page_has_content(self, page: Page) -> bool:
         try:
             return page.query_selector("table") is not None
-        except Exception:
+        except (TimeoutError, OSError):
             return False
 
-    def _wait_for_captcha(self, page) -> bool:
+    def _wait_for_captcha(self, page: Page) -> bool:
         if not self._has_captcha(page):
             return True
+
+        captcha_timeout = self._cfg("parsing", "timeouts", "captcha_wait", default=120)
+        after_captcha = self.delays.get("after_captcha", 5)
 
         print("\n" + "=" * 60)
         print("[!] ОБНАРУЖЕНА КАПЧА!")
         print("Решите её вручную в окне браузера.")
-        print(f"Таймаут: {self.config['parsing']['timeouts']['captcha_wait'] // 1000} сек")
+        print(f"Таймаут: {captcha_timeout:.0f} сек")
         print("=" * 60)
 
-        timeout = self.config["parsing"]["timeouts"]["captcha_wait"] / 1000
         start = time.time()
         last_url = ""
         prev_content = ""
 
-        while time.time() - start < timeout:
+        while time.time() - start < captcha_timeout:
             time.sleep(2)
             current_url = page.url
 
             if current_url != last_url:
-                remaining = int(timeout - (time.time() - start))
+                remaining = int(captcha_timeout - (time.time() - start))
                 print(f"  URL: {current_url[:80]}...  (осталось {remaining}с)")
                 last_url = current_url
 
             if not self._has_captcha(page):
                 print("[OK] Капча решена!")
-                time.sleep(self.delays["after_captcha"])
-                try:
-                    page.wait_for_load_state(
-                        "networkidle",
-                        timeout=self.config["parsing"]["timeouts"]["network_idle"],
-                    )
-                except Exception:
-                    pass
+                time.sleep(after_captcha)
+                self._wait_network_idle(page)
                 return True
 
             if self._page_has_content(page):
                 print("[OK] Капча решена (таблица обнаружена)!")
-                time.sleep(self.delays["after_captcha"])
+                time.sleep(after_captcha)
                 return True
 
             try:
@@ -166,14 +176,23 @@ class DisclosureScraper:
                 if prev_content and current_text != prev_content:
                     if len(current_text) > len(prev_content) * 1.5:
                         print("[OK] Капча решена (контент изменился)!")
-                        time.sleep(self.delays["after_captcha"])
+                        time.sleep(after_captcha)
                         return True
                 prev_content = current_text
-            except Exception:
+            except (TimeoutError, OSError):
                 pass
 
         print("[!] Таймаут ожидания капчи")
         return False
+
+    def _wait_network_idle(self, page: Page) -> None:
+        try:
+            page.wait_for_load_state(
+                "networkidle",
+                timeout=self._cfg("parsing", "timeouts", "network_idle", default=30) * 1000,
+            )
+        except (TimeoutError, OSError):
+            pass
 
     # ── Parsing ──────────────────────────────────────────────────────
 
@@ -198,8 +217,7 @@ class DisclosureScraper:
         if not target_table:
             return []
 
-        headers = [th.get_text(strip=True) for th in target_table.find_all("th")]
-        headers = [h for h in headers if h]
+        headers = [h for h in (th.get_text(strip=True) for th in target_table.find_all("th")) if h]
 
         data = []
         for row in target_table.find_all("tr")[1:]:
@@ -210,8 +228,7 @@ class DisclosureScraper:
             for i, cell in enumerate(cells):
                 if i >= len(headers):
                     break
-                text = cell.get_text(strip=True)
-                row_data[headers[i]] = text
+                row_data[headers[i]] = cell.get_text(strip=True)
                 link = cell.find("a")
                 if link and link.get("href"):
                     href = link["href"]
@@ -224,46 +241,44 @@ class DisclosureScraper:
 
     # ── Period matching ──────────────────────────────────────────────
 
-    def _row_matches_period(self, row: dict, period: int, year: int) -> bool:
-        """Проверяет, соответствует ли строка таблицы нужному периоду и году."""
-        # Находим текст периода
-        period_text = ""
+    def _get_period_text(self, row: dict) -> str:
+        """Извлекает текст периода из строки таблицы."""
         for key, value in row.items():
             if "отчетн" in key.lower() or "период" in key.lower():
-                period_text = value.lower()
-                break
+                return value.lower()
+        return ""
 
+    def _row_matches_period(self, row: dict, period: int, year: int) -> bool:
+        """Проверяет, соответствует ли строка таблицы нужному периоду и году."""
+        period_text = self._get_period_text(row)
         if not period_text:
             return False
 
-        # Проверяем год
         year_match = re.search(r"\b(20\d{2})\b", period_text)
         if not year_match or int(year_match.group(1)) != year:
             return False
 
-        # Проверяем период
         if period == 12:
-            # Годовой: просто год ("2025") или "годов"
             if re.match(r"^\d{4}$", period_text.strip()):
                 return True
             return any(kw in period_text for kw in PERIOD_KEYWORDS[12])
         else:
-            # Квартальные: "3 месяца", "6 месяцев", "9 месяцев"
             return any(kw in period_text for kw in PERIOD_KEYWORDS.get(period, []))
 
-    def _get_period_short(self, period: int) -> str:
+    @staticmethod
+    def _get_period_short(period: int) -> str:
         """Число → короткое обозначение для имени файла."""
-        mapping = {3: "3мес", 6: "6мес", 9: "9мес", 12: "год"}
-        return mapping.get(period, f"{period}мес")
+        return PERIOD_SHORT.get(period, f"{period}мес")
 
     # ── File operations ──────────────────────────────────────────────
 
     def _sanitize_filename(self, name: str) -> str:
         name = re.sub(r'[\\/*?:"<>|]', "", name)
         name = re.sub(r"\s+", " ", name).strip()
-        return name[: self.config["download"]["max_filename_length"]]
+        return name[: self._cfg("download", "max_filename_length", default=200)]
 
-    def _extract_file_info(self, row_data: dict) -> tuple[str, str]:
+    def _extract_file_info(self, row_data: dict) -> tuple[str | None, str]:
+        """Извлекает URL файла и расширение из строки таблицы."""
         file_url = None
         for key, value in row_data.items():
             if "ссылка" in key.lower() and "fileload" in str(value).lower():
@@ -289,10 +304,7 @@ class DisclosureScraper:
             if path_ext:
                 ext = path_ext.lstrip(".")
 
-        if not ext:
-            ext = "zip"
-
-        return file_url, ext
+        return file_url, ext or "zip"
 
     def _make_filename(self, company: str, period: int, year: int, ext: str) -> str:
         """Генерирует имя файла: Компания_6мес_2026.zip"""
@@ -300,13 +312,19 @@ class DisclosureScraper:
         period_short = self._get_period_short(period)
         return f"{safe}_{period_short}_{year}.{ext}"
 
-    def _download_file(self, page, file_url: str, filepath: Path) -> bool:
+    def _make_filename_from_period_text(self, company: str, period_text: str, ext: str) -> str:
+        """Генерирует имя файла из текста периода (для legacy режима)."""
+        safe = self._sanitize_filename(company)
+        clean_period = re.sub(r'[^\w]', '_', period_text)[:30]
+        return f"{safe}_{clean_period}.{ext}"
+
+    def _download_file(self, page: Page, file_url: str, filepath: Path) -> bool:
         if not file_url:
             return False
 
-        retries = self.config["download"].get("retries", 3)
-        backoff = self.config["download"].get("retry_backoff", 2.0)
-        timeout_ms = self.config["download"]["timeout"] * 1000
+        retries = self._cfg("download", "retries", default=3)
+        backoff = self._cfg("download", "retry_backoff", default=2.0)
+        timeout_ms = self._cfg("download", "timeout", default=60.0) * 1000
 
         for attempt in range(retries):
             try:
@@ -318,163 +336,168 @@ class DisclosureScraper:
                     size_kb = filepath.stat().st_size / 1024
                     print(f"  [>] Скачан: {filepath.name} ({size_kb:.0f} КБ)")
                     return True
-                else:
-                    print(f"  [!] HTTP {response.status}")
-            except Exception as e:
+                print(f"  [!] HTTP {response.status}")
+            except (TimeoutError, OSError) as e:
                 print(f"  [!] Попытка {attempt + 1}/{retries}: {e}")
 
             if attempt < retries - 1:
-                wait = backoff ** attempt
-                time.sleep(wait)
+                time.sleep(backoff ** attempt)
 
-        print(f"  [!] Не удалось скачать")
+        print("  [!] Не удалось скачать")
         return False
 
-    # ── Navigate to page ─────────────────────────────────────────────
+    # ── Shared pipeline ──────────────────────────────────────────────
 
-    def _navigate_to_page(self, page, url: str) -> bool:
-        """Переходит на страницу, обрабатывает капчу. Возвращает True если страница загружена."""
+    def _navigate_to_page(self, page: Page, url: str) -> bool:
+        """Переходит на страницу, обрабатывает капчу."""
         try:
-            page.goto(url, timeout=self.config["parsing"]["timeouts"]["goto"], wait_until="commit")
-        except Exception as e:
+            page.goto(
+                url,
+                timeout=self._cfg("parsing", "timeouts", "goto", default=90) * 1000,
+                wait_until="commit",
+            )
+        except (TimeoutError, OSError) as e:
             print(f"  [!] Ошибка перехода: {e}")
             return False
 
         if not self._wait_for_captcha(page):
             return False
 
-        time.sleep(self.config["parsing"]["page_load_delay"])
+        time.sleep(self._cfg("parsing", "page_load_delay", default=5))
+        return self._wait_for_table(page)
 
-        for attempt in range(5):
+    def _wait_for_table(self, page: Page) -> bool:
+        """Ждёт появления таблицы на странице."""
+        max_attempts = self._cfg("parsing", "max_table_attempts", default=5)
+        table_timeout = self._cfg("parsing", "timeouts", "table_load", default=15) * 1000
+
+        for attempt in range(max_attempts):
             try:
-                page.wait_for_selector("table", timeout=self.config["parsing"]["timeouts"]["table_load"])
+                page.wait_for_selector("table", timeout=table_timeout)
                 return True
-            except Exception:
+            except (TimeoutError, OSError):
                 time.sleep(attempt + 1)
                 if self._has_captcha(page) and not self._wait_for_captcha(page):
                     return False
         return False
 
-    def _get_table_data(self, page) -> list[dict]:
+    def _get_table_data(self, page: Page) -> list[dict]:
         """Прокручивает страницу и извлекает данные таблицы."""
         page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-        time.sleep(self.config["parsing"]["scroll_pause"])
+        time.sleep(self._cfg("parsing", "scroll_pause", default=2))
         page.evaluate("window.scrollTo(0, 0)")
         time.sleep(1)
-        html = page.content()
-        return self._parse_table(html)
+        return self._parse_table(page.content())
+
+    def _find_report(self, page: Page, url: str, period: int, year: int) -> dict | None:
+        """
+        Общий pipeline: переход → парсинг → поиск отчёта.
+        Возвращает dict с данными отчёта или None.
+        """
+        if not self._navigate_to_page(page, url):
+            return None
+
+        data = self._get_table_data(page)
+        for row in data:
+            if self._row_matches_period(row, period, year):
+                file_url, ext = self._extract_file_info(row)
+                return {"row": row, "file_url": file_url, "ext": ext}
+        return None
 
     # ── Phase 1: Check ───────────────────────────────────────────────
 
-    def check_company(self, page, url_data: dict, period: int, year: int) -> dict:
-        """
-        Фаза 1: Проверяет, есть ли у компании нужный отчёт.
-
-        Возвращает:
-          {"found": bool, "row": dict|None, "url": str, "name": str}
-        """
+    def check_company(self, page: Page, url_data: dict, period: int, year: int) -> dict:
+        """Фаза 1: Проверяет, есть ли у компании нужный отчёт."""
         name = url_data["name"]
         url = url_data["url"]
+        period_short = self._get_period_short(period)
         result = {"found": False, "row": None, "url": url, "name": name}
 
-        if not self._navigate_to_page(page, url):
-            return result
+        report = self._find_report(page, url, period, year)
+        if report:
+            result["found"] = True
+            result["row"] = report["row"]
+            result["filename"] = self._make_filename(name, period, year, report["ext"])
+            result["file_url"] = report["file_url"]
+            print(f"  [+] Найден: {result['filename']}")
+        else:
+            print(f"  [-] Нет отчёта за {period_short} {year}")
 
-        data = self._get_table_data(page)
-        period_short = self._get_period_short(period)
-
-        for row in data:
-            if self._row_matches_period(row, period, year):
-                result["found"] = True
-                result["row"] = row
-                file_url, ext = self._extract_file_info(row)
-                result["filename"] = self._make_filename(name, period, year, ext)
-                result["file_url"] = file_url
-                print(f"  [+] Найден: {result['filename']}")
-                return result
-
-        print(f"  [-] Нет отчёта за {period_short} {year}")
         return result
 
     # ── Phase 2: Download ────────────────────────────────────────────
 
-    def download_report(
-        self, page, url_data: dict, period: int, year: int
-    ) -> bool:
-        """
-        Фаза 2: Скачивает отчёт за указанный период.
-        Переходит на страницу, ищет нужный отчёт, скачивает.
-        """
+    def download_report(self, page: Page, url_data: dict, period: int, year: int) -> bool:
+        """Фаза 2: Скачивает отчёт за указанный период."""
         name = url_data["name"]
         period_short = self._get_period_short(period)
 
-        if not self._navigate_to_page(page, url_data["url"]):
+        report = self._find_report(page, url_data["url"], period, year)
+        if not report:
+            print(f"  [-] Отчёт за {period_short} {year} не найден")
             return False
 
-        data = self._get_table_data(page)
+        filename = self._make_filename(name, period, year, report["ext"])
+        row_key = f"{name}_{filename}"
+        if row_key in self.state.get("downloaded", {}):
+            print(f"  [skip] Уже скачан: {filename}")
+            return True
 
-        for row in data:
-            if self._row_matches_period(row, period, year):
-                file_url, ext = self._extract_file_info(row)
-                filename = self._make_filename(name, period, year, ext)
-                filepath = self.downloads_dir / filename
-
-                # Проверяем state
-                row_key = f"{name}_{filename}"
-                if row_key in self.state.get("downloaded", {}):
-                    print(f"  [skip] Уже скачан: {filename}")
-                    return True
-
-                if self._download_file(page, file_url, filepath):
-                    self.state.setdefault("downloaded", {})[row_key] = {
-                        "url": url_data["url"],
-                        "filename": filename,
-                        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-                    }
-                    self._save_state()
-                    return True
-                return False
-
-        print(f"  [-] Отчёт за {period_short} {year} не найден при скачивании")
+        filepath = self.downloads_dir / filename
+        if self._download_file(page, report["file_url"], filepath):
+            self.state.setdefault("downloaded", {})[row_key] = {
+                "url": url_data["url"],
+                "filename": filename,
+                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            self._save_state()
+            return True
         return False
 
     # ── Missing ──────────────────────────────────────────────────────
 
-    def _save_missing(self, missing: list[dict], period: int, year: int):
-        """Сохраняет список компаний без нужного отчёта в missing.csv."""
-        missing_file = self.paths.get("missing_file", "missing.csv")
-        target = missing_file
-
-        rows = []
-        for m in missing:
-            rows.append({
-                "компания": m["name"],
-                "url": m["url"],
-                "период": period,
-                "год": year,
-                "причина": m.get("reason", "нет отчёта"),
-            })
-
-        fieldnames = ["компания", "url", "период", "год", "причина"]
-
+    def _save_csv_with_fallback(
+        self, rows: list[dict], fieldnames: list[str], target: str
+    ) -> str:
+        """Сохраняет CSV с fallback при PermissionError. Возвращает фактический путь."""
         try:
             with open(target, "w", encoding="utf-8-sig", newline="") as f:
                 writer = csv.DictWriter(f, fieldnames=fieldnames)
                 writer.writeheader()
                 writer.writerows(rows)
+            return target
         except PermissionError:
-            import datetime
             ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             base, ext = os.path.splitext(target)
-            target = f"{base}_{ts}{ext}"
-            with open(target, "w", encoding="utf-8-sig", newline="") as f:
+            fallback = f"{base}_{ts}{ext}"
+            with open(fallback, "w", encoding="utf-8-sig", newline="") as f:
                 writer = csv.DictWriter(f, fieldnames=fieldnames)
                 writer.writeheader()
                 writer.writerows(rows)
+            return fallback
 
-        print(f"Сохранено в {target}: {len(rows)} компаний")
+    def _save_missing(self, missing: list[dict], period: int, year: int) -> None:
+        """Сохраняет список компаний без нужного отчёта в missing.csv."""
+        rows = [
+            {
+                "компания": m["name"],
+                "url": m["url"],
+                "период": period,
+                "год": year,
+                "причина": m.get("reason", "нет отчёта"),
+            }
+            for m in missing
+        ]
+        fieldnames = ["компания", "url", "период", "год", "причина"]
+        target = self.paths.get("missing_file", "missing.csv")
+        path = self._save_csv_with_fallback(rows, fieldnames, target)
+        print(f"Сохранено в {path}: {len(rows)} компаний")
 
     # ── Main run ─────────────────────────────────────────────────────
+
+    def _delay(self) -> None:
+        """Случайная задержка между запросами."""
+        time.sleep(random.uniform(self.delays["min"], self.delays["max"]))
 
     def run(
         self,
@@ -482,18 +505,14 @@ class DisclosureScraper:
         year: int,
         urls: list[dict] | None = None,
         missing_only: bool = False,
-    ):
-        """
-        Основной запуск: двухфазное скачивание.
-
-        Фаза 1: Проверяем всех → кто нашёл нужный отчёт
-        Фаза 2: Скачиваем нужный + прошлый год
-        """
+    ) -> None:
+        """Двухфазное скачивание: проверка + скачивание."""
         if urls is None:
-            if missing_only:
-                urls = self.load_urls_missing_only(period, year)
-            else:
-                urls = self.load_urls()
+            urls = (
+                self.load_urls_missing_only(period, year)
+                if missing_only
+                else self.load_urls()
+            )
 
         if not urls:
             print("Нет URL для обработки")
@@ -510,24 +529,22 @@ class DisclosureScraper:
         print(f"   Компаний: {total}")
         print(f"{'=' * 60}")
 
-        found_companies = []
-        missing_companies = []
+        found_companies: list[dict] = []
+        missing_companies: list[dict] = []
 
         with sync_playwright() as pw:
             browser, context, page = self._create_browser(pw)
 
-            # ═══ Фаза 1: Проверка ═══
+            # Фаза 1: Проверка
             print(f"\n{'─' * 60}")
             print(f"[ФАЗА 1] Проверка наличия отчётов за {period_short} {year}")
             print(f"{'─' * 60}")
 
             for i, url_data in enumerate(urls):
-                num = i + 1
                 if i > 0:
-                    delay = random.uniform(self.delays["min"], self.delays["max"])
-                    time.sleep(delay)
+                    self._delay()
 
-                print(f"\n[{num}/{total}] {url_data['name']}")
+                print(f"\n[{i + 1}/{total}] {url_data['name']}")
                 result = self.check_company(page, url_data, period, year)
 
                 if result["found"]:
@@ -535,7 +552,6 @@ class DisclosureScraper:
                 else:
                     missing_companies.append(url_data)
 
-            # Сохраняем missing
             if missing_companies:
                 self._save_missing(missing_companies, period, year)
 
@@ -546,38 +562,33 @@ class DisclosureScraper:
             print(f"{'─' * 60}")
 
             if not found_companies:
-                print("\nНет компаний с нужным отчётом. Скачивание не требуется.")
+                print("\nНет компаний с нужным отчётом.")
                 browser.close()
                 return
 
-            # ═══ Фаза 2: Скачивание ═══
+            # Фаза 2: Скачивание
             print(f"\n{'─' * 60}")
             print(f"[ФАЗА 2] Скачивание отчётов")
             print(f"{'─' * 60}")
 
             downloaded_count = 0
             for i, company in enumerate(found_companies):
-                num = i + 1
                 if i > 0:
-                    delay = random.uniform(self.delays["min"], self.delays["max"])
-                    time.sleep(delay)
+                    self._delay()
 
                 name = company["name"]
-                print(f"\n[{num}/{len(found_companies)}] {name}")
-
-                # Скачиваем текущий период
-                print(f"  -> {period_short} {year}")
                 url_data = {"url": company["url"], "name": name}
+                print(f"\n[{i + 1}/{len(found_companies)}] {name}")
+
+                print(f"  -> {period_short} {year}")
                 if self.download_report(page, url_data, period, year):
                     downloaded_count += 1
 
-                # Скачиваем прошлый год
                 print(f"  -> {period_short} {prev_year}")
                 self.download_report(page, url_data, period, prev_year)
 
             browser.close()
 
-        # Сохраняем результаты
         self.state["last_run"] = time.strftime("%Y-%m-%d %H:%M:%S")
         self._save_state()
 
@@ -590,9 +601,9 @@ class DisclosureScraper:
         print(f"   Файлы: {self.paths['downloads_dir']}/")
         print(f"{'=' * 60}")
 
-    # ── Legacy run (без фильтрации по периоду) ──────────────────────
+    # ── Legacy run ───────────────────────────────────────────────────
 
-    def run_all(self, urls: list[dict] | None = None, download_files: bool = True):
+    def run_all(self, urls: list[dict] | None = None, download_files: bool = True) -> None:
         """Скачивает все отчёты со всех страниц (старая логика)."""
         if urls is None:
             urls = self.load_urls()
@@ -604,23 +615,20 @@ class DisclosureScraper:
 
             for i, url_data in enumerate(urls):
                 if i > 0:
-                    time.sleep(random.uniform(self.delays["min"], self.delays["max"]))
+                    self._delay()
 
-                print(f"\n[{i+1}/{total}] {url_data['name']}")
+                print(f"\n[{i + 1}/{total}] {url_data['name']}")
                 if not self._navigate_to_page(page, url_data["url"]):
                     continue
 
-                data = self._get_table_data(page)
                 if download_files:
+                    data = self._get_table_data(page)
                     for row in data:
                         file_url, ext = self._extract_file_info(row)
-                        # Генерируем имя по-старому (нужен period из данных)
-                        period_text = ""
-                        for key, value in row.items():
-                            if "отчетн" in key.lower() or "период" in key.lower():
-                                period_text = value
-                                break
-                        filename = self._sanitize_filename(url_data["name"]) + "_" + re.sub(r'[^\w]', '_', period_text)[:30] + f".{ext}"
+                        period_text = self._get_period_text(row)
+                        filename = self._make_filename_from_period_text(
+                            url_data["name"], period_text, ext
+                        )
                         filepath = self.downloads_dir / filename
                         self._download_file(page, file_url, filepath)
 
@@ -628,15 +636,13 @@ class DisclosureScraper:
 
     # ── Unpack ───────────────────────────────────────────────────────
 
-    def unpack_downloads(self):
+    def unpack_downloads(self) -> None:
         """Распаковывает все архивы в downloads/."""
         from unpack import unpack_all
 
-        unpack_cfg = self.config.get("unpack", {})
         unpack_all(
             downloads_dir=self.paths["downloads_dir"],
-            pick_strategy=unpack_cfg.get("pick_strategy", "largest"),
-            delete_archive=unpack_cfg.get("delete_archive", True),
-            delete_others=unpack_cfg.get("delete_others", True),
+            pick_strategy=self._cfg("unpack", "pick_strategy", default="largest"),
+            delete_archive=self._cfg("unpack", "delete_archive", default=True),
             log_file=self.paths.get("unpack_log", "logs/unpack.log"),
         )
