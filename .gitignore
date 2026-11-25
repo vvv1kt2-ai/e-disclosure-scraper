@@ -16,9 +16,9 @@ downloads/
 logs/
 *.log
 
-# Unused modules (unresolved refactor)
-src/
-tests/
+# src/ и tests/ — рабочий код: scraper.py и scripts/ импортируют оттуда
+# (pdf_pick, issuer_registry, ratings_cbr, edisclosure_search, ratings_store),
+# поэтому они в репозитории. Игнорируется только кэш pytest.
 .pytest_cache/
 
 # Environment

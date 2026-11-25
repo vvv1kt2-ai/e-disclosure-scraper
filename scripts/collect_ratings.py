@@ -3,9 +3,13 @@
 ИНН берётся из столбца E; если пусто — из data/edisclosure_facts.json
 (там ИНН, снятые с карточек e-disclosure).
 
-Результат: data/ratings.json
-    {"<строка>": {"name":..., "inn":..., "agencies":[{...}],
-                  "summary":"...", "nearest_review":"2027-03-12", "status":"..."}}
+Результат: data/ratings.json — снимок по номерам строк для текущей книги
+    {"<строка>": {"row":..., "name":..., "inn":..., "old_rating":...,
+                  "agencies":[{...}], "summary":"...",
+                  "nearest_review":"2027-03-12", "status":"..."}}
+
+Кэш по ИНН (data/ratings_cache.json) этот скрипт не трогает: его ведёт
+update_table.py. Оба файла описаны в src/ratings_store.py.
 """
 from __future__ import annotations
 
@@ -21,11 +25,12 @@ import openpyxl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from src import ratings_store as rs  # noqa: E402
 from src.ratings_cbr import CbrRatings  # noqa: E402
 
 WB = Path("ВДО отчетность Рабочая таблица.xlsx")
 FACTS = Path("data/edisclosure_facts.json")
-OUT = Path("data/ratings.json")
+OUT = rs.SNAPSHOT_PATH
 
 
 def digits(value) -> str:
@@ -72,36 +77,16 @@ def main() -> None:
                 stats["no_inn"] += 1
                 continue
             res = cbr.fetch(t["inn"])
-            agencies = [{
-                "agency": a.agency, "value": a.value, "outlook": a.outlook,
-                "date": a.date.isoformat(), "review": a.review_date.isoformat(),
-                "score": a.score,
-            } for a in res.agencies]
-            bonds = [{
-                "agency": a.agency, "value": a.value, "outlook": a.outlook,
-                "date": a.date.isoformat(), "review": a.review_date.isoformat(),
-                "score": a.score,
-            } for a in res.bond_agencies]
-            nearest = res.nearest_review.isoformat() if res.nearest_review else ""
-            status = "ok" if res.effective else "empty"
+            entry = rs.entry_from(res, checked=today)
+            status = entry["status"]
             stats[status] += 1
-            out[str(t["row"])] = {
-                **t,
-                "agencies": agencies,
-                "bond_agencies": bonds,
-                "level": res.level,
-                "summary": res.summary(),
-                "nearest_review": nearest,
-                "days_left": (res.nearest_review - today).days if res.nearest_review else None,
-                "status": status,
-                "actions_total": len(res.actions),
-            }
+            nearest = entry["nearest_review"]
+            out[str(t["row"])] = {**t, **entry}
             print(f"{i:>3}/{len(rows)} r{t['row']:<4} {t['name'][:26]:<28} ИНН={t['inn']:<12} "
-                  f"{res.summary()[:70]:<72} пересмотр={nearest or '-'}")
+                  f"{entry['summary'][:70]:<72} пересмотр={nearest or '-'}")
             time.sleep(0.35)
 
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    rs.save_snapshot(out)
 
     print(f"\nитого: {len(rows)} | с рейтингом: {stats['ok']} | "
           f"реестр пуст: {stats['empty']} | нет ИНН: {stats['no_inn']}")

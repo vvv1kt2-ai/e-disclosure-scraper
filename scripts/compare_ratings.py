@@ -9,12 +9,15 @@
 from __future__ import annotations
 
 import csv
-import datetime as dt
-import json
 import re
+import sys
 from pathlib import Path
 
-RATINGS = Path("data/ratings.json")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from src import ratings_store as rs  # noqa: E402
+
+RATINGS = rs.SNAPSHOT_PATH
 OUT = Path("data/ratings_review.csv")
 
 # «BBB-», «BB.ru», «ruB+», «A|ru|», «(RU)» — берём только код и знак
@@ -57,7 +60,9 @@ def best(agencies: list[dict]) -> dict | None:
 
 
 def main() -> None:
-    data = json.loads(RATINGS.read_text(encoding="utf-8"))
+    data = rs.load_snapshot()
+    if not data:
+        sys.exit(f"нет снимка рейтингов {RATINGS} — сначала: python scripts/collect_ratings.py")
     rows = []
 
     for key, t in sorted(data.items(), key=lambda kv: int(kv[0])):

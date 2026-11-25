@@ -12,6 +12,7 @@
        «... (заполнено).xlsx»            — копия таблицы с заполненным столбцом F
        «для_вставки_ссылки.html/.tsv»    — колонки для вставки в Google Sheets
        data/link_review.csv              — что осталось сверить руками
+       data/ratings_cache.json           — кэш рейтингов по ИНН (не снимок отчёта)
 
 Примеры:
     python scripts/update_table.py                 # обычное обновление
@@ -24,7 +25,6 @@ import argparse
 import csv
 import datetime as dt
 import html
-import json
 import os
 import re
 import sys
@@ -39,6 +39,7 @@ from openpyxl.utils import get_column_letter
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import issuer_registry as reg  # noqa: E402
+from src import ratings_store as rs  # noqa: E402
 from src.ratings_cbr import CbrRatings  # noqa: E402
 
 WB = Path("ВДО отчетность Рабочая таблица.xlsx")
@@ -48,7 +49,6 @@ HTML_OUT = Path("для_вставки_ссылки.html")
 XLSX_OUT = Path("для_вставки_ссылки.xlsx")
 TSV_OUT = Path("для_вставки_ссылки.tsv")
 REVIEW_OUT = Path("data/link_review.csv")
-RATINGS_CACHE = Path("data/ratings.json")
 
 SHEET = "Основной лист"
 BASE = "https://www.e-disclosure.ru/portal/files.aspx"
@@ -92,12 +92,16 @@ def read_table() -> tuple[list[dict], object]:
 # ─────────────────────────── рейтинги ────────────────────────────
 
 def collect_ratings(rows: list[dict], refresh: bool, force: bool = False) -> dict:
-    """Рейтинги по ИНН. Кэш переиспользуется, если проверен сегодня."""
-    cache: dict = {}
-    if RATINGS_CACHE.exists():
-        cache = json.loads(RATINGS_CACHE.read_text(encoding="utf-8"))
+    """Рейтинги по ИНН. Кэш переиспользуется, если проверен сегодня.
 
-    today = dt.date.today().isoformat()
+    Кэш живёт в `data/ratings_cache.json` и ключуется по ИНН; снимок по
+    строкам для отчётов пишет `collect_ratings.py` в `data/ratings.json`.
+    Раньше обе роли делили один файл, и потребители падали.
+    """
+    cache = rs.load_cache()
+
+    today = dt.date.today()
+    stamp = today.isoformat()
     result: dict[str, dict] = {}
     to_fetch = []
     for item in rows:
@@ -106,7 +110,7 @@ def collect_ratings(rows: list[dict], refresh: bool, force: bool = False) -> dic
             result[item["name"]] = {"status": "no_inn", "summary": "", "nearest_review": ""}
             continue
         cached = cache.get(inn)
-        fresh = bool(cached) and cached.get("checked") == today
+        fresh = bool(cached) and cached.get("checked") == stamp
         if not force and (not refresh or fresh) and cached is not None:
             result[item["name"]] = cached
         else:
@@ -116,36 +120,13 @@ def collect_ratings(rows: list[dict], refresh: bool, force: bool = False) -> dic
         print(f"запрос рейтингов в ЦБ: {len(set(to_fetch))} ИНН")
         with CbrRatings() as cbr:
             for inn in dict.fromkeys(to_fetch):
-                res = cbr.fetch(inn)
-                agencies = [{
-                    "agency": a.agency, "value": a.value, "outlook": a.outlook,
-                    "date": a.date.isoformat(), "review": a.review_date.isoformat(),
-                    "score": a.score,
-                } for a in res.agencies]
-                bonds = [{
-                    "agency": a.agency, "value": a.value, "outlook": a.outlook,
-                    "date": a.date.isoformat(), "review": a.review_date.isoformat(),
-                    "score": a.score,
-                } for a in res.bond_agencies]
-                nearest = res.nearest_review.isoformat() if res.nearest_review else ""
-                cache[inn] = {
-                    "inn": inn,
-                    "agencies": agencies,
-                    "bond_agencies": bonds,
-                    "level": res.level,
-                    "summary": res.summary(),
-                    "nearest_review": nearest,
-                    "days_left": (res.nearest_review - dt.date.today()).days if nearest else None,
-                    "status": "ok" if res.effective else "empty",
-                    "checked": today,
-                }
+                cache[inn] = rs.entry_from(cbr.fetch(inn), checked=today)
 
         for item in rows:
             if item["inn"] and item["inn"] in cache:
                 result[item["name"]] = cache[item["inn"]]
 
-        RATINGS_CACHE.parent.mkdir(parents=True, exist_ok=True)
-        RATINGS_CACHE.write_text(json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")
+        rs.save_cache(cache)
 
     return result
 
@@ -539,7 +520,7 @@ def main() -> None:
     print(f"  {URLS_OUT} — {n_urls} строк")
     print(f"  {built}")
     print(f"  {XLSX_OUT}, {HTML_OUT}, {TSV_OUT}")
-    print(f"  {RATINGS_CACHE}")
+    print(f"  {rs.CACHE_PATH}")
 
 
 if __name__ == "__main__":
