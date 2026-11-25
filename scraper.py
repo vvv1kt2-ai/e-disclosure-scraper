@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 import yaml
 from bs4 import BeautifulSoup
 from playwright.sync_api import Page, Playwright, sync_playwright
+from playwright.sync_api import Error as PWError
 
 
 # Период → ключевые слова для поиска в тексте
@@ -29,6 +30,11 @@ PERIOD_KEYWORDS: dict[int, list[str]] = {
 }
 
 PERIOD_SHORT: dict[int, str] = {3: "3мес", 6: "6мес", 9: "9мес", 12: "год"}
+
+# Общая сессия с e-disclosure: те же cookies, что использует поиск карточек.
+# Без неё antibot (ServicePipe) срабатывает заново на каждой странице.
+STATE_FILE = Path("data/edisclosure_state.json")
+PROFILE_DIR = Path("data/chrome_profile")   # постоянный профиль Chrome
 
 
 class DisclosureScraper:
@@ -106,21 +112,57 @@ class DisclosureScraper:
     # ── Browser ──────────────────────────────────────────────────────
 
     def _create_browser(self, pw: Playwright) -> tuple:
-        browser = pw.chromium.launch(
+        """Постоянный профиль Chrome.
+
+        Обычный `launch()` даёт «чистый» браузер, и ServicePipe отдаёт
+        antibot-челлендж на каждой странице — по 4 минуты на компанию.
+        Постоянный профиль хранит cookies и отпечаток браузера: челлендж
+        проходится один раз за ~20 секунд и больше не появляется.
+        """
+        profile = PROFILE_DIR
+        profile.mkdir(parents=True, exist_ok=True)
+
+        kwargs: dict = dict(
+            user_data_dir=str(profile),
             headless=self._cfg("browser", "headless", default=False),
             args=["--disable-blink-features=AutomationControlled"],
-        )
-        context = browser.new_context(
-            user_agent=self._cfg("browser", "user_agent"),
-            viewport=self._cfg("browser", "viewport"),
             locale=self._cfg("browser", "locale"),
             timezone_id=self._cfg("browser", "timezone_id"),
+            viewport=self._cfg("browser", "viewport"),
         )
-        page = context.new_page()
-        page.add_init_script("""
-            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-        """)
-        return browser, context, page
+
+        context = None
+        for channel in ("chrome", None):
+            try:
+                context = pw.chromium.launch_persistent_context(
+                    channel=channel, **kwargs
+                )
+                break
+            except PWError:
+                continue
+        if context is None:
+            raise RuntimeError(
+                "не удалось запустить Chrome. Установите Google Chrome "
+                "или выполните: python -m playwright install chromium")
+
+        context.add_init_script(
+            "Object.defineProperty(navigator,'webdriver',{get:()=>undefined});")
+        self._context = context
+        page = context.pages[0] if context.pages else context.new_page()
+
+        # контекст закрывается тем же вызовом, что и браузер
+        return context, context, page
+
+    def _save_browser_state(self) -> None:
+        """Сохранить cookies, чтобы следующий запуск не проходил antibot заново."""
+        ctx = getattr(self, "_context", None)
+        if ctx is None:
+            return
+        try:
+            STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            ctx.storage_state(path=str(STATE_FILE))
+        except (PWError, OSError):
+            pass
 
     # ── Captcha ──────────────────────────────────────────────────────
 
@@ -131,7 +173,7 @@ class DisclosureScraper:
     def _page_has_content(self, page: Page) -> bool:
         try:
             return page.query_selector("table") is not None
-        except (TimeoutError, OSError):
+        except (PWError, TimeoutError, OSError):
             return False
 
     def _wait_for_captcha(self, page: Page) -> bool:
@@ -179,7 +221,7 @@ class DisclosureScraper:
                         time.sleep(after_captcha)
                         return True
                 prev_content = current_text
-            except (TimeoutError, OSError):
+            except (PWError, TimeoutError, OSError):
                 pass
 
         print("[!] Таймаут ожидания капчи")
@@ -191,7 +233,7 @@ class DisclosureScraper:
                 "networkidle",
                 timeout=self._cfg("parsing", "timeouts", "network_idle", default=30) * 1000,
             )
-        except (TimeoutError, OSError):
+        except (PWError, TimeoutError, OSError):
             pass
 
     # ── Parsing ──────────────────────────────────────────────────────
@@ -337,7 +379,7 @@ class DisclosureScraper:
                     print(f"  [>] Скачан: {filepath.name} ({size_kb:.0f} КБ)")
                     return True
                 print(f"  [!] HTTP {response.status}")
-            except (TimeoutError, OSError) as e:
+            except (PWError, TimeoutError, OSError) as e:
                 print(f"  [!] Попытка {attempt + 1}/{retries}: {e}")
 
             if attempt < retries - 1:
@@ -356,7 +398,7 @@ class DisclosureScraper:
                 timeout=self._cfg("parsing", "timeouts", "goto", default=90) * 1000,
                 wait_until="commit",
             )
-        except (TimeoutError, OSError) as e:
+        except (PWError, TimeoutError, OSError) as e:
             print(f"  [!] Ошибка перехода: {e}")
             return False
 
@@ -375,7 +417,7 @@ class DisclosureScraper:
             try:
                 page.wait_for_selector("table", timeout=table_timeout)
                 return True
-            except (TimeoutError, OSError):
+            except (PWError, TimeoutError, OSError):
                 time.sleep(attempt + 1)
                 if self._has_captcha(page) and not self._wait_for_captcha(page):
                     return False
@@ -439,11 +481,19 @@ class DisclosureScraper:
 
         filename = self._make_filename(name, period, year, report["ext"])
         row_key = f"{name}_{filename}"
-        if row_key in self.state.get("downloaded", {}):
+        filepath = self.downloads_dir / filename
+        # пропускаем, если файл уже есть — и по state.json, и по факту на диске
+        if row_key in self.state.get("downloaded", {}) or filepath.exists():
+            if row_key not in self.state.get("downloaded", {}):
+                self.state.setdefault("downloaded", {})[row_key] = {
+                    "url": url_data["url"],
+                    "filename": filename,
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+                self._save_state()
             print(f"  [skip] Уже скачан: {filename}")
             return True
 
-        filepath = self.downloads_dir / filename
         if self._download_file(page, report["file_url"], filepath):
             self.state.setdefault("downloaded", {})[row_key] = {
                 "url": url_data["url"],
@@ -477,18 +527,34 @@ class DisclosureScraper:
             return fallback
 
     def _save_missing(self, missing: list[dict], period: int, year: int) -> None:
-        """Сохраняет список компаний без нужного отчёта в missing.csv."""
-        rows = [
-            {
-                "компания": m["name"],
+        """Сохраняет список компаний без нужного отчёта в missing.csv.
+
+        ИНН берётся из постоянного реестра эмитентов: по нему потом можно
+        опознать компанию, даже если она переименована в таблице.
+        """
+        try:
+            from src import issuer_registry as reg
+
+            registry = reg.load()
+        except (ImportError, OSError):
+            registry = {}
+
+        rows = []
+        for m in missing:
+            name = m["name"]
+            try:
+                inn = reg.get(registry, name).get("inn", "")
+            except NameError:
+                inn = ""
+            rows.append({
+                "компания": name,
+                "инн": inn,
                 "url": m["url"],
                 "период": period,
                 "год": year,
                 "причина": m.get("reason", "нет отчёта"),
-            }
-            for m in missing
-        ]
-        fieldnames = ["компания", "url", "период", "год", "причина"]
+            })
+        fieldnames = ["компания", "инн", "url", "период", "год", "причина"]
         target = self.paths.get("missing_file", "missing.csv")
         path = self._save_csv_with_fallback(rows, fieldnames, target)
         print(f"Сохранено в {path}: {len(rows)} компаний")
@@ -545,7 +611,13 @@ class DisclosureScraper:
                     self._delay()
 
                 print(f"\n[{i + 1}/{total}] {url_data['name']}")
-                result = self.check_company(page, url_data, period, year)
+                try:
+                    result = self.check_company(page, url_data, period, year)
+                except (PWError, TimeoutError, OSError) as e:
+                    # одна сбойная страница не должна ронять весь прогон
+                    print(f"  [!] Ошибка проверки: {e}")
+                    missing_companies.append(url_data)
+                    continue
 
                 if result["found"]:
                     found_companies.append(result)
@@ -563,6 +635,7 @@ class DisclosureScraper:
 
             if not found_companies:
                 print("\nНет компаний с нужным отчётом.")
+                self._save_browser_state()
                 browser.close()
                 return
 
@@ -580,13 +653,17 @@ class DisclosureScraper:
                 url_data = {"url": company["url"], "name": name}
                 print(f"\n[{i + 1}/{len(found_companies)}] {name}")
 
-                print(f"  -> {period_short} {year}")
-                if self.download_report(page, url_data, period, year):
-                    downloaded_count += 1
+                try:
+                    print(f"  -> {period_short} {year}")
+                    if self.download_report(page, url_data, period, year):
+                        downloaded_count += 1
 
-                print(f"  -> {period_short} {prev_year}")
-                self.download_report(page, url_data, period, prev_year)
+                    print(f"  -> {period_short} {prev_year}")
+                    self.download_report(page, url_data, period, prev_year)
+                except (PWError, TimeoutError, OSError) as e:
+                    print(f"  [!] Ошибка скачивания: {e}")
 
+            self._save_browser_state()
             browser.close()
 
         self.state["last_run"] = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -632,6 +709,7 @@ class DisclosureScraper:
                         filepath = self.downloads_dir / filename
                         self._download_file(page, file_url, filepath)
 
+            self._save_browser_state()
             browser.close()
 
     # ── Unpack ───────────────────────────────────────────────────────
@@ -642,7 +720,6 @@ class DisclosureScraper:
 
         unpack_all(
             downloads_dir=self.paths["downloads_dir"],
-            pick_strategy=self._cfg("unpack", "pick_strategy", default="largest"),
             delete_archive=self._cfg("unpack", "delete_archive", default=True),
             log_file=self.paths.get("unpack_log", "logs/unpack.log"),
         )

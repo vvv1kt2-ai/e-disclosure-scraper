@@ -36,6 +36,8 @@ def main() -> None:
                         help="Целевой год (например 2026)")
     parser.add_argument("--missing-only", action="store_true",
                         help="Только повторная проверка пропущенных из missing.csv")
+    parser.add_argument("--limit", type=int,
+                        help="Обработать только первые N компаний (для проверки прогона)")
 
     # Распаковка
     parser.add_argument("--unpack", action="store_true",
@@ -82,10 +84,12 @@ def main() -> None:
 
     # ── Двухфазный режим ─────────────────────────────────────────────
     if args.period and args.year:
+        urls = scraper.load_urls()[:args.limit] if args.limit else None
         scraper.run(
             period=args.period,
             year=args.year,
             missing_only=args.missing_only,
+            urls=urls,
         )
         # После скачивания — распаковка
         scraper.unpack_downloads()

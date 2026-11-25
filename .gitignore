@@ -31,3 +31,17 @@ tests/
 # OS
 Thumbs.db
 .DS_Store
+
+# Agent workspace (local session data, not project source)
+.workbuddy-ai/
+
+# Runtime data: chrome profile, caches, intermediate JSON/CSV
+data/
+
+# Debug captures from scripts/ (_probe_*, _card_*, _search_ok, ...)
+scripts/_*
+
+# Generated deliverables (spreadsheets and link exports)
+*.xlsx
+для_вставки_ссылки.*
+urls_old_94.csv

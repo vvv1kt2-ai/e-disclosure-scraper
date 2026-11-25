@@ -11,16 +11,17 @@ paths:
   unpack_log: "logs/unpack.log"
 
 # Распаковка архивов
+# Выбор PDF определяет src/pdf_pick.py (роли по имени файла + склейка форм),
+# поэтому настройки стратегии здесь больше нет.
 unpack:
-  pick_strategy: "largest"    # largest = самый большой PDF, first = первый попавшийся
-  delete_archive: true        # удалять ZIP/RAR после распаковки
+  delete_archive: true        # удалять ZIP/RAR/7Z после распаковки
 
 # Парсинг (таймауты в секундах)
 parsing:
   timeouts:
     goto: 90                  # таймаут перехода на страницу (сек)
     table_load: 15            # таймаут ожидания таблицы (сек)
-    captcha_wait: 120         # таймаут ожидания капчи (сек)
+    captcha_wait: 240         # таймаут ожидания капчи (сек): ServicePipe отдаёт челлендж до 4 минут
     network_idle: 30          # таймаут networkidle (сек)
   max_table_attempts: 5       # макс. попыток найти таблицу
   page_load_delay: 5          # задержка после загрузки страницы (сек)
