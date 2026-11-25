@@ -151,6 +151,19 @@ class DisclosureScraper:
         print(f"Повторная проверка: {len(urls)} компаний (были без {period}мес {year})")
         return urls
 
+    def _select_urls(self, period: int, year: int, missing_only: bool = False,
+                     limit: int | None = None) -> list[dict]:
+        """Список компаний для прогона: сначала источник, потом ограничение.
+
+        `--limit` режет уже выбранный список, поэтому вместе с `--missing-only`
+        ограничение применяется к пропущенным, а не ко всей таблице. Раньше
+        `main.py` при `--limit` сам подставлял полный список, и `--missing-only`
+        молча игнорировался.
+        """
+        urls = (self.load_urls_missing_only(period, year) if missing_only
+                else self.load_urls())
+        return urls[:limit] if limit else urls
+
     # ── Browser ──────────────────────────────────────────────────────
 
     def _create_browser(self, pw: Playwright) -> tuple:
@@ -613,14 +626,12 @@ class DisclosureScraper:
         year: int,
         urls: list[dict] | None = None,
         missing_only: bool = False,
+        limit: int | None = None,
     ) -> None:
         """Двухфазное скачивание: проверка + скачивание."""
         if urls is None:
-            urls = (
-                self.load_urls_missing_only(period, year)
-                if missing_only
-                else self.load_urls()
-            )
+            urls = self._select_urls(period, year, missing_only=missing_only,
+                                     limit=limit)
 
         if not urls:
             print("Нет URL для обработки")

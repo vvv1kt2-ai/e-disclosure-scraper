@@ -65,13 +65,15 @@ def entry_from(res: Any, checked: dt.date | None = None) -> dict:
 
 # ─────────────────────────── кэш по ИНН ────────────────────────────
 
-def load_cache(path: Path = CACHE_PATH) -> dict[str, dict]:
+def load_cache(path: Path | None = None) -> dict[str, dict]:
     """Прочитать кэш. Ключ — ИНН.
 
     Записи из старого смешанного файла (у них есть `row`) отбрасываются: это
     строки снимка, а не кэш. Дату проверки у них взять неоткуда, поэтому
     доверять их свежести нельзя — такие ИНН будут запрошены заново.
     """
+    if not path:
+        path = CACHE_PATH
     if not path.exists():
         return {}
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -84,7 +86,8 @@ def load_cache(path: Path = CACHE_PATH) -> dict[str, dict]:
     return raw
 
 
-def save_cache(cache: dict[str, dict], path: Path = CACHE_PATH) -> Path:
+def save_cache(cache: dict[str, dict], path: Path | None = None) -> Path:
+    path = path or CACHE_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")
     return path
@@ -92,12 +95,14 @@ def save_cache(cache: dict[str, dict], path: Path = CACHE_PATH) -> Path:
 
 # ─────────────────────────── снимок по строкам ────────────────────────────
 
-def load_snapshot(path: Path = SNAPSHOT_PATH) -> dict[str, dict]:
+def load_snapshot(path: Path | None = None) -> dict[str, dict]:
     """Прочитать снимок. Ключ — номер строки, у каждой записи есть `row`.
 
     Если в файле оказались записи без `row` (их писал кэш), это ошибка
     формата: молча считать такой файл снимком нельзя.
     """
+    if not path:
+        path = SNAPSHOT_PATH
     if not path.exists():
         return {}
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -110,7 +115,8 @@ def load_snapshot(path: Path = SNAPSHOT_PATH) -> dict[str, dict]:
     return raw
 
 
-def save_snapshot(snapshot: dict[str, dict], path: Path = SNAPSHOT_PATH) -> Path:
+def save_snapshot(snapshot: dict[str, dict], path: Path | None = None) -> Path:
+    path = path or SNAPSHOT_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=1), encoding="utf-8")
     return path

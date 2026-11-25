@@ -84,12 +84,11 @@ def main() -> None:
 
     # ── Двухфазный режим ─────────────────────────────────────────────
     if args.period and args.year:
-        urls = scraper.load_urls()[:args.limit] if args.limit else None
         scraper.run(
             period=args.period,
             year=args.year,
             missing_only=args.missing_only,
-            urls=urls,
+            limit=args.limit,
         )
         # После скачивания — распаковка
         scraper.unpack_downloads()

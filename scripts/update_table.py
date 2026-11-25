@@ -95,6 +95,10 @@ def collect_ratings(rows: list[dict], refresh: bool, force: bool = False) -> dic
     Кэш живёт в `data/ratings_cache.json` и ключуется по ИНН; снимок по
     строкам для отчётов пишет `collect_ratings.py` в `data/ratings.json`.
     Раньше обе роли делили один файл, и потребители падали.
+
+    `refresh=False` (`--no-ratings`) означает «только из кэша»: в сеть не
+    уходит ни один запрос, а ИНН, которого в кэше нет, помечается
+    `not_checked`. Раньше такие ИНН всё равно ставились в очередь.
     """
     cache = rs.load_cache()
 
@@ -108,8 +112,13 @@ def collect_ratings(rows: list[dict], refresh: bool, force: bool = False) -> dic
             result[item["name"]] = {"status": "no_inn", "summary": "", "nearest_review": ""}
             continue
         cached = cache.get(inn)
-        fresh = bool(cached) and cached.get("checked") == stamp
-        if not force and (not refresh or fresh) and cached is not None:
+        if not refresh:
+            result[item["name"]] = cached or {
+                "status": "not_checked", "summary": "", "nearest_review": "",
+                "days_left": None,
+            }
+            continue
+        if cached is not None and not force and cached.get("checked") == stamp:
             result[item["name"]] = cached
         else:
             to_fetch.append(inn)
@@ -318,8 +327,11 @@ def search_missing(rows: list[dict], registry: dict) -> int:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--search", action="store_true", help="доискать новых в браузере")
-    ap.add_argument("--no-ratings", action="store_true", help="не обновлять рейтинги (из кэша)")
-    ap.add_argument("--force-ratings", action="store_true", help="перезапросить рейтинги, даже если проверены сегодня")
+    ratings_mode = ap.add_mutually_exclusive_group()
+    ratings_mode.add_argument("--no-ratings", action="store_true",
+                              help="не обновлять рейтинги: только из кэша, без запросов в ЦБ")
+    ratings_mode.add_argument("--force-ratings", action="store_true",
+                              help="перезапросить рейтинги, даже если проверены сегодня")
     args = ap.parse_args()
 
     rows, _ = read_table()
@@ -362,9 +374,12 @@ def main() -> None:
     problems = write_review(rows)
 
     with_rating = sum(1 for v in ratings.values() if v.get("summary"))
+    not_checked = sum(1 for v in ratings.values() if v.get("status") == "not_checked")
     print(f"\nэмитентов в таблице: {total}")
     print(f"  в таблице было пусто: {len(targets)} | с карточкой после сборки: {filled}")
-    print(f"  рейтинг найден: {with_rating} | нет: {total - with_rating}")
+    print(f"  рейтинг найден: {with_rating} | нет: {total - with_rating - not_checked}")
+    if not_checked:
+        print(f"  не проверялись (--no-ratings, нет в кэше): {not_checked}")
     print(f"  требуют внимания: {problems} (data/link_review.csv)")
     print(f"\nсохранено:")
     print(f"  {URLS_OUT} — {n_urls} строк")
