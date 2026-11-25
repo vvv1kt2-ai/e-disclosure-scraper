@@ -64,15 +64,57 @@ class DisclosureScraper:
     # ── State ────────────────────────────────────────────────────────
 
     def _load_state(self) -> dict:
-        state_path = self.paths["state_file"]
-        if os.path.exists(state_path):
+        """Читает состояние; битый файл откладывает в сторону, а не роняет запуск.
+
+        `state.json` — кэш: истина о скачанном лежит на диске, поэтому потеря
+        состояния не приводит к повторной закачке (`download_report` проверяет
+        ещё и наличие файла).
+        """
+        state_path = Path(self.paths["state_file"])
+        if not state_path.exists():
+            return {"downloaded": {}, "last_run": None}
+
+        try:
             with open(state_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        return {"downloaded": {}, "last_run": None}
+                state = json.load(f)
+        except (json.JSONDecodeError, OSError) as exc:
+            broken = state_path.with_name(
+                f"{state_path.stem}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}"
+                f"{state_path.suffix}")
+            try:
+                os.replace(state_path, broken)
+                print(f"! {state_path} повреждён ({exc}) — отложен в {broken.name}. "
+                      f"Состояние начинается заново; скачанное на диске не качается повторно")
+            except OSError:
+                print(f"! {state_path} повреждён ({exc}) и не удалось его отложить — "
+                      f"состояние начинается заново")
+            return {"downloaded": {}, "last_run": None}
+
+        if not isinstance(state, dict):
+            print(f"! {state_path}: ожидался объект, получен {type(state).__name__} — "
+                  f"состояние начинается заново")
+            return {"downloaded": {}, "last_run": None}
+        if not isinstance(state.get("downloaded", {}), dict):
+            print(f"! {state_path}: поле downloaded не словарь — сброшено")
+            state["downloaded"] = {}
+        state.setdefault("downloaded", {})
+        state.setdefault("last_run", None)
+        return state
 
     def _save_state(self) -> None:
-        with open(self.paths["state_file"], "w", encoding="utf-8") as f:
+        """Пишет состояние атомарно: временный файл + os.replace.
+
+        Прямая запись поверх (`open(..., "w")`) обрезает файл до записи, и
+        прерывание в этот момент оставляет нечитаемый JSON — после чего падает
+        каждый следующий запуск.
+        """
+        state_path = Path(self.paths["state_file"])
+        tmp_path = state_path.with_name(state_path.name + ".tmp")
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(self.state, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, state_path)
 
     # ── URLs ─────────────────────────────────────────────────────────
 

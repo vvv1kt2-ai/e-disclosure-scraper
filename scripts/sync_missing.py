@@ -76,7 +76,7 @@ def main() -> None:
     args = ap.parse_args()
 
     if not REVIEW.exists():
-        print("data/needs_review.csv не найден — нечего сверять")
+        print("дефектных архивов не зафиксировано: data/needs_review.csv отсутствует")
         return
 
     missing = load_missing()

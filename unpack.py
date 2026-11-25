@@ -10,6 +10,7 @@ unpack.py — Распаковка архивов e-disclosure.ru.
 6. Логирует результат
 """
 
+import csv
 import os
 import re
 import shutil
@@ -27,6 +28,11 @@ SEVEN_ZIP_PATHS = [
     r"C:\Program Files\7-Zip\7z.exe",
     r"C:\Program Files (x86)\7-Zip\7z.exe",
 ]
+
+# Дефектные архивы: отчёт опубликован, но PDF из него не собирается.
+# Файл читает scripts/sync_missing.py и дописывает такие компании в missing.csv.
+NEEDS_REVIEW = Path("data/needs_review.csv")
+NEEDS_REVIEW_FIELDS = ["архив", "эмитент", "период", "причина"]
 
 
 def _find_7zip() -> str | None:
@@ -58,6 +64,44 @@ def parse_archive_name(filename: str) -> dict[str, str]:
             "year": match.group(3),
         }
     return {"company": name, "period": "unknown", "year": "unknown"}
+
+
+def _append_needs_review(archive_path: Path, meta: dict, reason: str,
+                         path: Path | None = None) -> None:
+    """Записать дефектный архив в data/needs_review.csv.
+
+    Раньше статус `needs_review` жил только в выводе и `logs/unpack.log`, а
+    `scripts/sync_missing.py` ждал этот файл — цепочка «дефектный архив →
+    needs_review.csv → missing.csv» была разорвана в первом звене.
+
+    Повторный разбор того же архива строку не дублирует.
+    """
+    path = path or NEEDS_REVIEW
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    rows: list[dict] = []
+    if path.exists():
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            rows = [{k: (r.get(k) or "").strip() for k in NEEDS_REVIEW_FIELDS}
+                    for r in csv.DictReader(f, delimiter=";")]
+
+    if any(r["архив"] == archive_path.name for r in rows):
+        return
+
+    rows.append({
+        "архив": archive_path.name,
+        "эмитент": meta.get("company", ""),
+        "период": f"{meta.get('period', '')} {meta.get('year', '')}".strip(),
+        "причина": reason,
+    })
+
+    # Переписываем целиком: utf-8-sig в режиме "a" вставил бы BOM в середину.
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=NEEDS_REVIEW_FIELDS, delimiter=";")
+        writer.writeheader()
+        writer.writerows(rows)
+    os.replace(tmp, path)
 
 
 def _safe_member_name(info: zipfile.ZipInfo) -> str:
@@ -234,6 +278,7 @@ def unpack_archive(
                 result["error"] = ("отчётность только в XLSX/XLS — конвертер PDF "
                                    "недоступен, архив оставлен для ручного разбора")
                 log_lines.append("  [?] только офисные формы — PDF не создан")
+                _append_needs_review(archive_path, meta, result["error"])
                 _write_log(log_file, log_lines)
                 return result
             result["status"] = "error"
@@ -253,6 +298,7 @@ def unpack_archive(
             result["status"] = "needs_review"
             result["error"] = "в архиве только пояснения/приложения, отчётности нет"
             log_lines.append("  [?] только пояснения — файл не создан")
+            _append_needs_review(archive_path, meta, result["error"])
             _write_log(log_file, log_lines)
             return result
 
