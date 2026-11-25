@@ -25,6 +25,7 @@ import openpyxl
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.edisclosure_search import EdisclosureSearch  # noqa: E402
+from src.sheet_schema import COL_INN, COL_LINK, COL_NAME, COL_RATING  # noqa: E402
 
 WB = Path("ВДО отчетность Рабочая таблица.xlsx")
 OUT = Path("data/edisclosure_facts.json")
@@ -76,10 +77,10 @@ def main() -> None:
 
     rows: list[dict] = []
     for r in range(2, ws.max_row + 1):
-        name = ws.cell(r, 3).value
+        name = ws.cell(r, COL_NAME).value
         if not name:
             continue
-        link = ws.cell(r, 6).hyperlink.target if ws.cell(r, 6).hyperlink else None
+        link = ws.cell(r, COL_LINK).hyperlink.target if ws.cell(r, COL_LINK).hyperlink else None
         cid = None
         if link:
             m = re.search(r"id=(\d+)", link)
@@ -87,10 +88,10 @@ def main() -> None:
         rows.append({
             "row": r,
             "name": str(name).strip(),
-            "inn": digits(ws.cell(r, 5).value),
+            "inn": digits(ws.cell(r, COL_INN).value),
             "link": link,
             "company_id": cid,
-            "rating_cell": ws.cell(r, 8).value,
+            "rating_cell": ws.cell(r, COL_RATING).value,
         })
     if args.rows:
         keep = {int(x) for x in args.rows.split(",") if x.strip()}

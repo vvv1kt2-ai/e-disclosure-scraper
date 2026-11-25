@@ -17,6 +17,8 @@ import json
 import re
 from pathlib import Path
 
+from src.sheet_schema import COL_INN, COL_LINK, COL_NAME
+
 REGISTRY = Path("data/issuer_registry.json")
 
 
@@ -75,19 +77,19 @@ def rebuild_from_workbook(workbook: Path, registry: dict) -> dict:
 
     wb = openpyxl.load_workbook(workbook)
     ws = wb["Основной лист"]
-    last = max((r for r in range(2, ws.max_row + 1) if ws.cell(r, 3).value), default=1)
+    last = max((r for r in range(2, ws.max_row + 1) if ws.cell(r, COL_NAME).value), default=1)
 
     added = 0
     for r in range(2, last + 1):
-        name = ws.cell(r, 3).value
+        name = ws.cell(r, COL_NAME).value
         if not name:
             continue
-        link = ws.cell(r, 6).hyperlink.target if ws.cell(r, 6).hyperlink else None
+        link = ws.cell(r, COL_LINK).hyperlink.target if ws.cell(r, COL_LINK).hyperlink else None
         cid = None
         if link and "files.aspx" in link:
             m = re.search(r"id=(\d+)", link)
             cid = int(m.group(1)) if m else None
-        inn = digits(ws.cell(r, 5).value)
+        inn = digits(ws.cell(r, COL_INN).value)
 
         before = dict(get(registry, name))
         if cid or inn:

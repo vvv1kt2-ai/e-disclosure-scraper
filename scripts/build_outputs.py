@@ -27,6 +27,7 @@ from openpyxl.utils import get_column_letter
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.xlsx_patch import patch_links  # noqa: E402
+from src.sheet_schema import COL_INDUSTRY, COL_LINK, COL_NAME, COL_NO, COL_REPORT_TYPE, COL_RESPONSIBLE  # noqa: E402
 
 WB = Path("ВДО отчетность Рабочая таблица.xlsx")
 WB_OUT = Path("ВДО отчетность Рабочая таблица (заполнено).xlsx")
@@ -92,7 +93,7 @@ def resolve_row(name: str, index: dict[str, list[int]]) -> int | None:
 
 
 def sheet_index(ws) -> dict[str, list[int]]:
-    return build_index((r, ws.cell(r, 3).value) for r in range(2, ws.max_row + 1))
+    return build_index((r, ws.cell(r, COL_NAME).value) for r in range(2, ws.max_row + 1))
 
 
 def bind_to_rows(facts: dict, ws) -> tuple[dict[int, dict], list[str]]:
@@ -119,7 +120,7 @@ def bind_to_rows(facts: dict, ws) -> tuple[dict[int, dict], list[str]]:
 def marker_row(ws) -> int | None:
     """Номер строки-маркера «ФАКУЛЬТАТИВ» в текущей книге (а не константа)."""
     for r in range(2, ws.max_row + 1):
-        if _name_key(ws.cell(r, 3).value) in MARKER_NAMES:
+        if _name_key(ws.cell(r, COL_NAME).value) in MARKER_NAMES:
             return r
     return None
 
@@ -161,7 +162,7 @@ def build_ratings_book(ratings: dict, ws_src) -> None:
 
     for row_key, r in sorted(ratings.items(), key=lambda kv: int(kv[0])):
         row = int(row_key)
-        link = ws_src.cell(row, 6).hyperlink.target if ws_src.cell(row, 6).hyperlink else ""
+        link = ws_src.cell(row, COL_LINK).hyperlink.target if ws_src.cell(row, COL_LINK).hyperlink else ""
         note = ""
         if r.get("status") == "no_inn":
             note = "нет ИНН — рейтинг не проверен"
@@ -169,13 +170,13 @@ def build_ratings_book(ratings: dict, ws_src) -> None:
             note = "в реестре ЦБ нет действующего рейтинга (не присваивался или отозван)"
         nearest = r.get("nearest_review") or ""
         days = r.get("days_left")
-        number = ws_src.cell(row, 1).value
+        number = ws_src.cell(row, COL_NO).value
         sh.append([
             number if number not in (None, "") else row - 1,
             r.get("name", ""), r.get("inn", ""),
-            ws_src.cell(row, 2).value or "",
-            ws_src.cell(row, 7).value or "",
-            ws_src.cell(row, 10).value or "",
+            ws_src.cell(row, COL_RESPONSIBLE).value or "",
+            ws_src.cell(row, COL_INDUSTRY).value or "",
+            ws_src.cell(row, COL_REPORT_TYPE).value or "",
             link,
             r.get("summary", ""), r.get("level", ""),
             dt.date.fromisoformat(nearest) if nearest else "",
@@ -221,11 +222,11 @@ def main() -> None:
     unresolved: list[tuple[int, str, str]] = []
     for row in sorted(bound):
         t = bound[row]
-        name = str(ws.cell(row, 3).value or "").strip()
+        name = str(ws.cell(row, COL_NAME).value or "").strip()
         key = _name_key(name)
         if key in MARKER_NAMES:         # «ФАКУЛЬТАТИВ» — маркер раздела, не эмитент
             continue
-        cell = ws.cell(row, 6)
+        cell = ws.cell(row, COL_LINK)
         if cell.hyperlink and "e-disclosure.ru" in (cell.hyperlink.target or ""):
             continue
 
@@ -251,10 +252,10 @@ def main() -> None:
     # для скачивания отчётности нужен всегда type=3
     rows = []
     for r in range(2, out_ws.max_row + 1):
-        name = out_ws.cell(r, 3).value
+        name = out_ws.cell(r, COL_NAME).value
         if not name:
             continue
-        link = out_ws.cell(r, 6).hyperlink.target if out_ws.cell(r, 6).hyperlink else None
+        link = out_ws.cell(r, COL_LINK).hyperlink.target if out_ws.cell(r, COL_LINK).hyperlink else None
         if not link or "e-disclosure.ru" not in link:
             continue
         m = re.search(r"[?&]id=(\d+)", link)
@@ -274,7 +275,7 @@ def main() -> None:
         w.writerow(["строка", "эмитент", "статус", "тип строки", "комментарий"])
         for row in sorted(bound):
             t = bound[row]
-            name = str(ws.cell(row, 3).value or "").strip()
+            name = str(ws.cell(row, COL_NAME).value or "").strip()
             key = _name_key(name)
             kind = ("необязательная" if optional_from and row >= optional_from
                     else "основная")

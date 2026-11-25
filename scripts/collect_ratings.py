@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import ratings_store as rs  # noqa: E402
 from src.ratings_cbr import CbrRatings  # noqa: E402
+from src.sheet_schema import COL_INN, COL_NAME, COL_RATING  # noqa: E402
 
 WB = Path("ВДО отчетность Рабочая таблица.xlsx")
 FACTS = Path("data/edisclosure_facts.json")
@@ -52,17 +53,17 @@ def main() -> None:
 
     rows = []
     for r in range(2, ws.max_row + 1):
-        name = ws.cell(r, 3).value
+        name = ws.cell(r, COL_NAME).value
         if not name:
             continue
-        inn = digits(ws.cell(r, 5).value)
+        inn = digits(ws.cell(r, COL_INN).value)
         if not inn:
             inn = digits((facts.get(str(r)) or {}).get("inn"))
         rows.append({
             "row": r,
             "name": str(name).strip(),
             "inn": inn,
-            "old_rating": (ws.cell(r, 8).value or "").strip() if ws.cell(r, 8).value else "",
+            "old_rating": (ws.cell(r, COL_RATING).value or "").strip() if ws.cell(r, COL_RATING).value else "",
         })
 
     out: dict[str, dict] = {}

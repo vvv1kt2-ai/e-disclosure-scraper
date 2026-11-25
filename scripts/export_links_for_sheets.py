@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 
 import openpyxl
+from src.sheet_schema import COL_LINK, COL_NAME, COL_REPORT_TYPE  # noqa: E402
 
 WB = Path("ВДО отчетность Рабочая таблица (заполнено).xlsx")
 SHEET = "Основной лист"
@@ -38,18 +39,18 @@ def main() -> None:
     # последняя строка с названием эмитента (ниже — пустое место листа)
     last_row = 1
     for r in range(2, ws.max_row + 1):
-        if ws.cell(r, 3).value:
+        if ws.cell(r, COL_NAME).value:
             last_row = r
 
     rows = []
     for r in range(2, last_row + 1):
-        name = ws.cell(r, 3).value
-        link = ws.cell(r, 6).hyperlink.target if ws.cell(r, 6).hyperlink else None
+        name = ws.cell(r, COL_NAME).value
+        link = ws.cell(r, COL_LINK).hyperlink.target if ws.cell(r, COL_LINK).hyperlink else None
         cid = None
         if link and "e-disclosure.ru" in link:
             m = re.search(r"id=(\d+)", link)
             cid = m.group(1) if m else None
-        report_type = str(ws.cell(r, 10).value or "").strip()
+        report_type = str(ws.cell(r, COL_REPORT_TYPE).value or "").strip()
         # МСФО-строка: либо в столбце «Вид отчётности» стоит МСФО,
         # либо в таблице уже стоит ссылка на type=4
         is_msfo = "МСФО" in report_type.upper() or "type=4" in (link or "")
@@ -57,7 +58,7 @@ def main() -> None:
         rows.append({
             "row": r,
             "name": str(name).strip() if name else "",
-            "label": display_name(ws.cell(r, 6).value) or (str(name).strip() if name else ""),
+            "label": display_name(ws.cell(r, COL_LINK).value) or (str(name).strip() if name else ""),
             "rsbu": f"{BASE}?id={cid}&type=3" if cid else "",
             "msfo": f"{BASE}?id={cid}&type=4" if (cid and is_msfo) else "",
             "type_col": report_type,

@@ -39,6 +39,7 @@ from src import issuer_registry as reg  # noqa: E402
 from src import ratings_store as rs  # noqa: E402
 from src.ratings_cbr import CbrRatings  # noqa: E402
 from src.xlsx_patch import patch_links  # noqa: E402
+from src.sheet_schema import COL_INN, COL_LINK, COL_NAME, COL_RATING, COL_REPORT_TYPE  # noqa: E402
 
 WB = Path("ВДО отчетность Рабочая таблица.xlsx")
 WB_OUT = Path("ВДО отчетность Рабочая таблица (заполнено).xlsx")
@@ -61,15 +62,15 @@ MARKER_NAMES = {"факультатив"}
 def read_table() -> tuple[list[dict], object]:
     wb = openpyxl.load_workbook(WB)
     ws = wb[SHEET]
-    last = max((r for r in range(2, ws.max_row + 1) if ws.cell(r, 3).value), default=1)
+    last = max((r for r in range(2, ws.max_row + 1) if ws.cell(r, COL_NAME).value), default=1)
 
     rows = []
     for r in range(2, last + 1):
-        name = ws.cell(r, 3).value
+        name = ws.cell(r, COL_NAME).value
         if not name:
             continue
         name = str(name).strip()
-        link = ws.cell(r, 6).hyperlink.target if ws.cell(r, 6).hyperlink else None
+        link = ws.cell(r, COL_LINK).hyperlink.target if ws.cell(r, COL_LINK).hyperlink else None
         cid = None
         if link and "files.aspx" in link:
             m = re.search(r"id=(\d+)", link)
@@ -77,11 +78,11 @@ def read_table() -> tuple[list[dict], object]:
         rows.append({
             "row": r,
             "name": name,
-            "inn": reg.digits(ws.cell(r, 5).value),
+            "inn": reg.digits(ws.cell(r, COL_INN).value),
             "company_id": cid,
             "link": link or "",
-            "rating_cell": str(ws.cell(r, 8).value or "").strip(),
-            "report_type": str(ws.cell(r, 10).value or "").strip(),
+            "rating_cell": str(ws.cell(r, COL_RATING).value or "").strip(),
+            "report_type": str(ws.cell(r, COL_REPORT_TYPE).value or "").strip(),
             "is_marker": reg.norm(name) in MARKER_NAMES,
         })
     return rows, wb

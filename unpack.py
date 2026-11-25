@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 from datetime import datetime
@@ -121,6 +122,21 @@ def _safe_member_name(info: zipfile.ZipInfo) -> str:
     return pdf_pick.decode_zip_name(raw)
 
 
+def _unique_path(target: Path) -> Path:
+    """Свободное имя: «отчёт.pdf» -> «отчёт_2.pdf».
+
+    Без этого два одноимённых PDF из разных папок архива молча затирали друг
+    друга: в `dest / Path(name).name` оставался только последний.
+    """
+    if not target.exists():
+        return target
+    for i in range(2, 100):
+        candidate = target.with_name(f"{target.stem}_{i}{target.suffix}")
+        if not candidate.exists():
+            return candidate
+    raise RuntimeError(f"не удалось подобрать имя для {target.name}")
+
+
 def extract_zip(archive_path: Path, dest: Path) -> list[Path]:
     """Распаковывает zip-архив (с исправлением кодировки имён)."""
     extracted = []
@@ -129,7 +145,7 @@ def extract_zip(archive_path: Path, dest: Path) -> list[Path]:
             if info.is_dir():
                 continue
             name = _safe_member_name(info)
-            target = dest / Path(name).name      # без вложенных папок
+            target = _unique_path(dest / Path(name).name)   # без вложенных папок
             target.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(info) as src, open(target, "wb") as dst:
                 dst.write(src.read())
@@ -222,8 +238,10 @@ def unpack_archive(
     meta = parse_archive_name(archive_path.name)
     log_lines: list[str] = [f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {archive_path.name}"]
 
-    tmp_dir = downloads_dir / "_tmp_unpack"
-    tmp_dir.mkdir(exist_ok=True)
+    # Свой каталог на каждый архив. Общий `_tmp_unpack` был опасен: после
+    # убитого прогона в нём оставались файлы, и `extract_rar` возвращал всё
+    # содержимое каталога — чужой PDF мог быть принят за отчёт этой компании.
+    tmp_dir = Path(tempfile.mkdtemp(dir=downloads_dir, prefix="_unpack_"))
 
     try:
         ext = archive_path.suffix.lower()
@@ -362,6 +380,17 @@ def _write_log(log_file: Path | None, lines: list[str]) -> None:
         f.write("\n".join(lines) + "\n\n")
 
 
+def _clean_stale_tmp(downloads_dir: Path) -> int:
+    """Убрать временные каталоги распаковки, оставшиеся от убитых прогонов."""
+    stale = [d for d in downloads_dir.glob("_unpack_*") if d.is_dir()]
+    legacy = downloads_dir / "_tmp_unpack"
+    if legacy.is_dir():
+        stale.append(legacy)
+    for d in stale:
+        shutil.rmtree(d, ignore_errors=True)
+    return len(stale)
+
+
 def unpack_all(
     downloads_dir: str = "downloads",
     delete_archive: bool = True,
@@ -374,6 +403,10 @@ def unpack_all(
     if not dl_dir.exists():
         print(f"Папка {downloads_dir} не найдена")
         return []
+
+    stale = _clean_stale_tmp(dl_dir)
+    if stale:
+        print(f"Удалено временных каталогов от прошлых прогонов: {stale}")
 
     archives = sorted(
         [a for a in dl_dir.glob("*.zip") if not a.name.startswith("_")]
