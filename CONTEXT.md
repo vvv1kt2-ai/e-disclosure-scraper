@@ -292,6 +292,20 @@ python scripts/update_table.py
 
 Отбракованные файлы лежат в `downloads/archive/_отбраковано_2026-11-02/`.
 
+## Отложено на будущее
+
+- **SQLite для истории рейтингов.** Сейчас `collect_ratings.py` перезаписывает
+  снимок `data/ratings.json`, поэтому изменения рейтингов между прогонами
+  теряются: `ratings_review.csv` — срез на момент запуска. Если понадобится
+  история («когда снизили с BB- до B+»), решение — append-only таблица
+  `ratings_history` в SQLite: файл в проекте, транзакции, `UNIQUE`, ноль служб.
+  PostgreSQL избыточен: писатель один, объём — сотни строк.
+- **Каркас второй версии** (`src/{browser,cli,config,database,downloader,models,
+  monitor,storage,ids_loader,parser}.py` — PostgreSQL + SQLAlchemy + typer)
+  удалён 25.11.2026: не запускался ни разу, базы нет, рабочая логика живёт в
+  `main.py`/`scraper.py` и `scripts/`. Восстановить при нужде:
+  `git show 405e68d:src/monitor.py`.
+
 ## Known issues
 - RAR-файлы требуют 7-Zip (нестандартная зависимость)
 - Капча появляется чаще при большом количестве запросов
@@ -302,6 +316,8 @@ python scripts/update_table.py
   достаточно повторить `scripts/build_outputs.py`
 
 ## Git
-- Инициализирован: `git init` в D:\data-scraping
-- .gitignore: downloads/, logs/, state.json, missing.csv, results.csv, src/, tests/
-- Remote: не настроен (нужно создать репозиторий на GitHub)
+- Репозиторий: `D:\data-scraping`, ветка `main`
+- Remote: `https://github.com/vvv1kt2-ai/e-disclosure-scraper.git`
+- Игнорируются: `downloads/`, `logs/`, `data/`, `state.json`, `missing.csv`,
+  `results.csv`, `*.xlsx`, `venv/`, `.workbuddy-ai/`. `src/` и `tests/` —
+  в репозитории: это рабочий код, его импортируют `scraper.py` и `scripts/`
