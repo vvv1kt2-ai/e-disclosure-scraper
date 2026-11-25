@@ -39,13 +39,17 @@ data-scraping/
 ├── config.yaml        # Конфигурация
 ├── urls.csv           # Список компаний (url, name)
 ├── requirements.txt   # Зависимости
-├── .env.example       # Шаблон переменных окружения
 ├── state.json         # [runtime] Состояние скачивания
 ├── missing.csv        # [runtime] Компании без отчёта
 ├── results.csv        # [runtime] Результаты парсинга
 ├── downloads/         # [runtime] Скачанные PDF
 └── logs/              # [runtime] Логи распаковки
 ```
+
+Каркас второй версии (`src/{browser,cli,config,database,downloader,models,monitor,
+storage,ids_loader,parser}.py` — PostgreSQL + SQLAlchemy + typer) удалён 25.11.2026:
+он не запускался ни разу, базы нет, рабочая логика живёт в `main.py`/`scraper.py`
+и `scripts/`. При необходимости восстановить: `git show 405e68d:src/monitor.py`.
 
 ## Ключевые методы
 
