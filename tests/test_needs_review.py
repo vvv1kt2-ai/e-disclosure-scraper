@@ -42,15 +42,27 @@ def test_first_write_creates_file_with_header(tmp_path: Path) -> None:
     assert target.read_bytes().startswith(b"\xef\xbb\xbf"), "BOM должен быть один, в начале"
 
 
-def test_same_archive_is_not_duplicated(tmp_path: Path) -> None:
+def test_same_archive_with_same_reason_is_not_duplicated(tmp_path: Path) -> None:
     target = tmp_path / "needs_review.csv"
     meta = {"company": "Спектр", "period": "9мес", "year": "2025"}
     unpack._append_needs_review(Path("Спектр_9мес_2025.zip"), meta, "причина 1", target)
     before = target.read_text(encoding="utf-8-sig")
-    unpack._append_needs_review(Path("Спектр_9мес_2025.zip"), meta, "причина 2", target)
+    unpack._append_needs_review(Path("Спектр_9мес_2025.zip"), meta, "причина 1", target)
 
     assert target.read_text(encoding="utf-8-sig") == before
     assert len(read_rows(target)) == 1
+
+
+def test_changed_reason_updates_the_row(tmp_path: Path) -> None:
+    """Правила уточнили — вердикт по тому же архиву меняется, строки не плодятся."""
+    target = tmp_path / "needs_review.csv"
+    meta = {"company": "Спектр", "period": "9мес", "year": "2025"}
+    unpack._append_needs_review(Path("Спектр_9мес_2025.zip"), meta, "старый вердикт", target)
+    unpack._append_needs_review(Path("Спектр_9мес_2025.zip"), meta, "новый вердикт", target)
+
+    rows = read_rows(target)
+    assert len(rows) == 1
+    assert rows[0]["причина"] == "новый вердикт"
 
 
 def test_second_archive_is_appended(tmp_path: Path) -> None:
@@ -115,3 +127,45 @@ def test_notes_only_archive_is_recorded(tmp_path: Path, monkeypatch) -> None:
     rows = read_rows(target)
     assert rows[0]["архив"] == "Спектр_9мес_2025.zip"
     assert rows[0]["период"] == "9мес 2025"
+
+
+def test_fallback_is_recorded_but_file_kept(tmp_path: Path, monkeypatch) -> None:
+    """Роль файла не опознана: файл создаётся, но случай попадает на сверку."""
+    target = tmp_path / "needs_review.csv"
+    monkeypatch.setattr(unpack, "NEEDS_REVIEW", target)
+
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    archive = make_zip(downloads / "НеоПак_9мес_2025.zip",
+                       {"Скан_0001.pdf": b"%PDF-1.4 unknown"})
+
+    result = unpack.unpack_archive(archive, downloads, delete_archive=False,
+                                   log_file=tmp_path / "unpack.log")
+
+    assert result["status"] == "ok"
+    assert result["pick"] == "fallback"
+    assert (downloads / "НеоПак_9мес_2025.pdf").exists(), "файл должен остаться"
+
+    rows = read_rows(target)
+    assert len(rows) == 1
+    assert "запасному правилу" in rows[0]["причина"]
+    assert "Скан_0001.pdf" in rows[0]["причина"], "в причине должно быть имя файла"
+    assert rows[0]["эмитент"] == "НеоПак"
+
+
+def test_confident_pick_is_not_recorded(tmp_path: Path, monkeypatch) -> None:
+    """Обычная форма по имени — без записи на сверку."""
+    target = tmp_path / "needs_review.csv"
+    monkeypatch.setattr(unpack, "NEEDS_REVIEW", target)
+
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    archive = make_zip(downloads / "Спектр_9мес_2025.zip",
+                       {"Бухгалтерский баланс.pdf": b"%PDF-1.4 form"})
+
+    result = unpack.unpack_archive(archive, downloads, delete_archive=False,
+                                   log_file=tmp_path / "unpack.log")
+
+    assert result["status"] == "ok"
+    assert result["pick"] != "fallback"
+    assert not target.exists(), "уверенный выбор не должен попадать на сверку"

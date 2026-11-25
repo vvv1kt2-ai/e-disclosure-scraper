@@ -75,7 +75,12 @@ def _append_needs_review(archive_path: Path, meta: dict, reason: str,
     `scripts/sync_missing.py` ждал этот файл — цепочка «дефектный архив →
     needs_review.csv → missing.csv» была разорвана в первом звене.
 
-    Повторный разбор того же архива строку не дублирует.
+    Сюда же попадает сборка по запасному правилу (`fallback`): файл создаётся,
+    но роль его не определена, и это нужно увидеть глазами. `sync_missing.py`
+    такие строки в `missing.csv` не переносит — PDF на диске есть.
+
+    Один архив — одна строка. Если вердикт изменился (правила уточнили),
+    причина обновляется, а не дублируется.
     """
     path = path or NEEDS_REVIEW
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -86,15 +91,21 @@ def _append_needs_review(archive_path: Path, meta: dict, reason: str,
             rows = [{k: (r.get(k) or "").strip() for k in NEEDS_REVIEW_FIELDS}
                     for r in csv.DictReader(f, delimiter=";")]
 
-    if any(r["архив"] == archive_path.name for r in rows):
-        return
-
-    rows.append({
+    new_row = {
         "архив": archive_path.name,
         "эмитент": meta.get("company", ""),
         "период": f"{meta.get('period', '')} {meta.get('year', '')}".strip(),
         "причина": reason,
-    })
+    }
+
+    for existing in rows:
+        if existing["архив"] == archive_path.name:
+            if existing["причина"] == reason:
+                return
+            existing.update(new_row)
+            break
+    else:
+        rows.append(new_row)
 
     # Переписываем целиком: utf-8-sig в режиме "a" вставил бы BOM в середину.
     tmp = path.with_name(path.name + ".tmp")
@@ -310,6 +321,7 @@ def unpack_archive(
         # систематически даёт неверный результат.
         analysis = pdf_pick.analyse(pdfs)
         picked, how = pdf_pick.plan(analysis)
+        result["pick"] = how
         log_lines.append(f"  Состав: {pdf_pick.describe(analysis)}")
 
         if not picked:
@@ -346,6 +358,17 @@ def unpack_archive(
 
         result["extracted"].append(target_path.name)
         log_lines.append(f"  [OK] {target_path.name} ({target_path.stat().st_size / 1024:.0f} КБ)")
+
+        # Запасное правило срабатывает, когда роль файла не опознана по имени.
+        # Файл оставляем (правил названий у эмитентов нет, отчётность бывает
+        # под любым именем), но случай фиксируем — иначе ошибку видно только
+        # задним числом, как с «ПИ ООО ЛК Спектр» и «Перечнем инсайдерской
+        # информации».
+        if how == "fallback":
+            reason = (f"взято по запасному правилу, роль файла не определена: "
+                      f"«{picked[0].path.name}» — сверить, что это отчётность")
+            _append_needs_review(archive_path, meta, reason)
+            log_lines.append(f"  [!] {reason}")
 
         used = {p.path for p in picked}
         for pdf in pdfs:
@@ -432,14 +455,22 @@ def unpack_all(
         results.append(result)
 
         status = "[OK]" if result["status"] == "ok" else "[skip]" if result["status"] == "skipped" else "[!]"
+        if result.get("pick") == "fallback":
+            status = "[OK?]"
         extracted = ", ".join(result["extracted"]) if result["extracted"] else "нет"
         print(f"  {status} Извлечено: {extracted} | Отброшено: {len(result['skipped'])}")
 
     ok = sum(1 for r in results if r["status"] == "ok")
     errors = sum(1 for r in results if r["status"] == "error")
     skipped = sum(1 for r in results if r["status"] == "skipped")
+    fallbacks = [r for r in results if r.get("pick") == "fallback"]
     print(f"\n{'=' * 40}")
     print(f"Распаковано: {ok}/{len(results)} | Ошибок: {errors} | Пропущено (RAR): {skipped}")
+    if fallbacks:
+        print(f"По запасному правилу (сверить глазами): {len(fallbacks)} — "
+              f"записаны в {NEEDS_REVIEW}")
+        for r in fallbacks:
+            print(f"   ? {r['archive']}: {', '.join(r['extracted']) or '—'}")
     print(f"Лог: {log_file}")
 
     return results
