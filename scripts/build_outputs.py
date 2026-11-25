@@ -39,25 +39,89 @@ REVIEW_OUT = Path("data/link_review.csv")
 SHEET_NAME = "Основной лист"
 REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
-# Ручные решения по спорным строкам: строка -> (id, наименование, комментарий)
-OVERRIDES: dict[int, tuple[int, str, str]] = {
-    129: (34262, 'АО "ПГК"', "два юрлица «ПГК»; взят действующий (активность 29.10.2026), "
-                             "ИНН 7725806898 — сверить с учётным"),
-    133: (13378, 'АО "СТМ"', "АО «СТМ» (Екатеринбург), активная карточка"),
-    134: (38241, "ООО «ВИС ФИНАНС»", "ИНН совпадает с таблицей"),
-    135: (35670, 'АО "АВТОБАН-Финанс"', "в таблице стояла ссылка на сайт Автобана; "
-                                        "взят эмитент выпусков — сверить"),
-    138: (38993, 'ООО КОМПАНИЯ "СИМПЛ"', "группа Simple: несколько юрлиц, выбран действующий — сверить"),
-    140: (14943, 'НАО ПКО "ПКБ"', "ПКБ = Первое коллекторское бюро"),
-    142: (38419, 'ООО "реСтор"', "активная карточка, ИНН с карточки"),
+# Ручные решения по спорным строкам: имя эмитента -> (id, наименование, комментарий).
+# Ключ — имя, а не номер строки: строки в таблице вставляют и удаляют, и номера
+# разъезжаются (так и вышло: все записи фактов оказались сдвинуты на 2–3 строки).
+OVERRIDES: dict[str, tuple[int, str, str]] = {
+    "ПГК": (34262, 'АО "ПГК"', "два юрлица «ПГК»; взят действующий (активность 29.10.2026), "
+                               "ИНН 7725806898 — сверить с учётным"),
+    "СТМ": (13378, 'АО "СТМ"', "АО «СТМ» (Екатеринбург), активная карточка"),
+    "ВИС ФИНАНС": (38241, "ООО «ВИС ФИНАНС»", "ИНН совпадает с таблицей"),
+    "Автобан": (35670, 'АО "АВТОБАН-Финанс"', "в таблице стояла ссылка на сайт Автобана; "
+                                              "взят эмитент выпусков — сверить"),
+    "Симпл": (38993, 'ООО КОМПАНИЯ "СИМПЛ"', "группа Simple: несколько юрлиц, выбран "
+                                             "действующий — сверить"),
+    "ПКБ": (14943, 'НАО ПКО "ПКБ"', "ПКБ = Первое коллекторское бюро"),
+    "Рестор": (38419, 'ООО "реСтор"', "активная карточка, ИНН с карточки"),
 }
 NOT_FOUND_NOTE = {
-    137: "«Гидромаш» Н.Новгород на e-disclosure не найден; карточки-тёзки не подходят",
+    "Гидромаш": "«Гидромаш» Н.Новгород на e-disclosure не найден; карточки-тёзки не подходят",
 }
-# Строка-маркер раздела: «ФАКУЛЬТАТИВ» — не эмитент, ссылки быть не должно.
-MARKER_ROWS = {128}
-# С этой строки и ниже эмитенты необязательные (пока)
-OPTIONAL_FROM = 128
+# «ФАКУЛЬТАТИВ» — маркер раздела, а не эмитент: ссылки быть не должно.
+MARKER_NAMES = {"факультатив"}
+
+
+def _name_key(name: str) -> str:
+    """Ключ сопоставления: без кавычек, правовых форм, пунктуации и регистра."""
+    s = str(name or "").replace("«", '"').replace("»", '"')
+    s = re.sub(r"\b(ОАО|ПАО|ЗАО|АО|ООО|НАО|ПКО|ГК)\b", " ", s, flags=re.I)
+    s = re.sub(r'["\u201c\u201d]', " ", s)
+    s = re.sub(r"[^\w\s-]", " ", s)
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def build_index(names) -> dict[str, list[int]]:
+    """{нормализованное имя: [номера строк]} по текущей книге."""
+    index: dict[str, list[int]] = {}
+    for row, name in names:
+        if name:
+            index.setdefault(_name_key(str(name)), []).append(row)
+    return index
+
+
+def resolve_row(name: str, index: dict[str, list[int]]) -> int | None:
+    """Строка по имени: точное совпадение, иначе единственное вхождение."""
+    key = _name_key(name)
+    if not key:
+        return None
+    rows = index.get(key)
+    if rows:
+        return rows[0] if len(rows) == 1 else None      # неоднозначно — решает человек
+    hits = [r for k, rs in index.items() if key in k or k in key for r in rs]
+    return hits[0] if len(hits) == 1 else None
+
+
+def sheet_index(ws) -> dict[str, list[int]]:
+    return build_index((r, ws.cell(r, 3).value) for r in range(2, ws.max_row + 1))
+
+
+def bind_to_rows(facts: dict, ws) -> tuple[dict[int, dict], list[str]]:
+    """Перепривязать факты к текущим строкам по имени эмитента.
+
+    `data/edisclosure_facts.json` собран под прежнюю разметку: после вставки
+    строк номера разъехались, и запись про одну компанию попадала в строку
+    другой (Рольф — в «Л-старт»). Возвращает {строка: факт} и список имён,
+    которые не разрешились однозначно.
+    """
+    index = sheet_index(ws)
+    bound: dict[int, dict] = {}
+    unresolved: list[str] = []
+    for t in facts.values():
+        name = str(t.get("name", ""))
+        row = resolve_row(name, index)
+        if row is None or row in bound:
+            unresolved.append(name)
+            continue
+        bound[row] = t
+    return bound, unresolved
+
+
+def marker_row(ws) -> int | None:
+    """Номер строки-маркера «ФАКУЛЬТАТИВ» в текущей книге (а не константа)."""
+    for r in range(2, ws.max_row + 1):
+        if _name_key(ws.cell(r, 3).value) in MARKER_NAMES:
+            return r
+    return None
 
 
 def load(path: Path) -> dict:
@@ -130,6 +194,14 @@ def build_ratings_book(ratings: dict, ws_src) -> None:
     save_workbook_safe(wb, RATINGS_OUT)
 
 
+def _pick(key: str, table: dict):
+    """Значение из словаря по нормализованному ключу: точно, иначе единственное вхождение."""
+    if key in table:
+        return table[key]
+    hits = [v for k, v in table.items() if k and (k in key or key in k)]
+    return hits[0] if len(hits) == 1 else None
+
+
 def main() -> None:
     facts = load(FACTS)
     ratings = load(RATINGS)
@@ -137,26 +209,35 @@ def main() -> None:
     src = openpyxl.load_workbook(WB)
     ws = src[SHEET_NAME]
 
+    # Факты собраны под прежнюю разметку листа: номера строк в файле устарели,
+    # поэтому строки определяются по имени эмитента, а не по номеру.
+    bound, unresolved_names = bind_to_rows(facts, ws)
+    marker = marker_row(ws)
+    optional_from = marker or 0
+    overrides = {_name_key(k): v for k, v in OVERRIDES.items()}
+    notes = {_name_key(k): v for k, v in NOT_FOUND_NOTE.items()}
+
     targets: list[tuple[int, str, str]] = []
     unresolved: list[tuple[int, str, str]] = []
-    for row_key, t in facts.items():
-        row = int(row_key)
-        if ws.cell(row, 3).value is None:
-            continue
-        if row in MARKER_ROWS:          # «ФАКУЛЬТАТИВ» — маркер раздела, не эмитент
+    for row in sorted(bound):
+        t = bound[row]
+        name = str(ws.cell(row, 3).value or "").strip()
+        key = _name_key(name)
+        if key in MARKER_NAMES:         # «ФАКУЛЬТАТИВ» — маркер раздела, не эмитент
             continue
         cell = ws.cell(row, 6)
         if cell.hyperlink and "e-disclosure.ru" in (cell.hyperlink.target or ""):
             continue
 
-        if row in OVERRIDES:
-            cid, name, _ = OVERRIDES[row]
-            targets.append((row, name,
+        ov = _pick(key, overrides)
+        if ov:
+            cid, card, _ = ov
+            targets.append((row, card,
                             f"https://www.e-disclosure.ru/portal/files.aspx?id={cid}&type=3"))
         elif t.get("status") in ("ok", "needs_review") and t.get("link"):
             targets.append((row, t.get("card_name") or t["name"], t["link"]))
         elif t.get("status") == "not_found":
-            unresolved.append((row, t["name"], NOT_FOUND_NOTE.get(row, "не найдено")))
+            unresolved.append((row, name, _pick(key, notes) or "не найдено"))
 
     built = patch_links(WB, WB_OUT, SHEET_NAME, targets)
 
@@ -191,23 +272,26 @@ def main() -> None:
     with REVIEW_OUT.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f, delimiter=";")
         w.writerow(["строка", "эмитент", "статус", "тип строки", "комментарий"])
-        for row_key, t in sorted(facts.items(), key=lambda kv: int(kv[0])):
-            row = int(row_key)
-            kind = "необязательная" if row >= OPTIONAL_FROM else "основная"
-            if row in MARKER_ROWS:
-                w.writerow([row, t.get("name", ""), "маркер раздела", kind,
+        for row in sorted(bound):
+            t = bound[row]
+            name = str(ws.cell(row, 3).value or "").strip()
+            key = _name_key(name)
+            kind = ("необязательная" if optional_from and row >= optional_from
+                    else "основная")
+            if key in MARKER_NAMES:
+                w.writerow([row, name, "маркер раздела", kind,
                             "«ФАКУЛЬТАТИВ» — пометка, не эмитент; ссылка не нужна"])
-            elif row in OVERRIDES:
-                w.writerow([row, t.get("name", ""), "заполнено (сверить)", kind,
-                            OVERRIDES[row][2]])
+            elif _pick(key, overrides):
+                w.writerow([row, name, "заполнено (сверить)", kind, _pick(key, overrides)[2]])
             elif t.get("status") == "not_found":
-                w.writerow([row, t.get("name", ""), "не найдено", kind,
-                            NOT_FOUND_NOTE.get(row, "")])
+                w.writerow([row, name, "не найдено", kind, _pick(key, notes) or ""])
 
     print(f"ссылок проставлено: {len(targets)}")
-    print(f"не разрешено: {len(unresolved)}")
+    print(f"не разрешено: {len(unresolved) + len(unresolved_names)}")
     for row, name, note in unresolved:
         print(f"   r{row} {name}: {note}")
+    for name in unresolved_names:
+        print(f"   ?  {name}: нет однозначной строки в таблице по имени")
     print(f"сохранено: {built}")
     print(f"сохранено: {RATINGS_OUT}")
     print(f"сохранено: {URLS_OUT} ({len(rows)} строк)")
